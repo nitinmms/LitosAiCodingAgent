@@ -218,6 +218,7 @@ public sealed partial class MainWindow
             {
                 Item("Folders and model…", () => _ = EditBuzzyAccessAsync(profile)),
                 Item("Soul, memory and skills…", () => _ = EditBuzzyContentsAsync(profile)),
+                Item("Teach Buzzy…", () => _ = TeachBuzzyAsync(profile)),
                 new Separator(),
                 Item("Open soul file", () => TryLaunch(Buzzies.SoulPathOf(profile.Id))),
                 Item("Open memory file", () => TryLaunch(Buzzies.MemoryPathOf(profile.Id))),
