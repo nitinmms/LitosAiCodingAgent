@@ -1,0 +1,291 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Litos.Gui.Buzzies.Workflows;
+using Litos.Office.Excel;
+using Litos.Office.Plan;
+
+namespace Litos.Gui.Buzzies.Learning;
+
+/// <summary>A file the skill was learned from, as recorded: never its contents.</summary>
+public sealed record LearnedFileFacts(string FileName, string Sha256, string? Sheet, IReadOnlyList<string> Columns, int RowCount);
+
+public sealed record LearnedApproval(
+    string State,
+    bool ReplayPassed,
+    DateTimeOffset TestedAt,
+    string TestInputSha256,
+    string TestSummary,
+    DateTimeOffset ApprovedAt);
+
+/// <summary>manifest.json (design §3): what the skill is, what it was learned from (names, hashes
+/// and shapes only), the hashes of the files a run executes, its approval, and which model saw
+/// what.</summary>
+public sealed record LearnedManifest(
+    int SchemaVersion,
+    string Skill,
+    int Version,
+    string Kind,
+    DateTimeOffset CreatedAt,
+    LearnedFileFacts Input,
+    LearnedFileFacts Example,
+    TemplateLayout TemplateLayout,
+    string TemplateSha256,
+    string PlanSha256,
+    string ValidationSha256,
+    LearnedApproval Approval,
+    string Model,
+    bool DataSharedWithModel)
+{
+    public const string ExcelKind = "office-excel";
+    public const string ApprovedState = "Approved";
+}
+
+/// <summary>A learned skill version ready to run.</summary>
+public sealed record LearnedSkill(string Name, int Version, WorkflowPlan Plan, ValidationSpec Validation, byte[] Template, TemplateLayout Layout, LearnedManifest Manifest);
+
+/// <summary>The result of loading: a skill, or why it can't be run. Both null means the version
+/// exists but isn't a learned skill (an ordinary "Remember this workflow" skill).</summary>
+public sealed record LearnedSkillLoad(LearnedSkill? Skill, string? Error)
+{
+    public static LearnedSkillLoad NotLearned { get; } = new(null, null);
+}
+
+/// <summary>What the wizard hands over to be saved.</summary>
+public sealed record LearnedSkillDraft(
+    string Name,
+    string Description,
+    string Objective,
+    IReadOnlyList<string> Assumptions,
+    WorkflowPlan Plan,
+    ValidationSpec Validation,
+    byte[] Template,
+    TemplateLayout Layout,
+    LearnedFileFacts Input,
+    LearnedFileFacts Example,
+    string Model,
+    string SharedPayload,
+    DateTimeOffset TestedAt,
+    string TestInputSha256,
+    string TestSummary);
+
+/// <summary>
+/// Storage for learned Excel skills (design §3 LearnedSkillStore). A learned skill is an ordinary
+/// versioned workflow skill — SKILL.md and versions/vN.md, written by <see cref="WorkflowStore"/>,
+/// so routine pinning and the skill catalogue work unchanged — plus a sidecar folder versions/vN/
+/// with what a run executes. The sidecar is written first, under the version number WorkflowStore
+/// will give, so a half-finished save never leaves a selectable version. Loading checks the
+/// manifest's hashes, so a plan edited after approval is refused rather than run.
+/// </summary>
+public sealed class LearnedSkillStore(BuzzyStore store)
+{
+    public const string PlanFile = "workflow.json";
+    public const string ValidationFile = "validation.json";
+    public const string ManifestFile = "manifest.json";
+    public const string SharedFile = "shared-with-model.txt";
+
+    private static readonly UTF8Encoding Utf8NoBom = new(false);
+
+    private static readonly JsonSerializerOptions ManifestJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+    };
+
+    private readonly WorkflowStore _workflows = new(store);
+
+    public string SidecarOf(string buzzyId, string name, int version) =>
+        Path.Combine(_workflows.FolderOf(buzzyId, name), "versions", $"v{version}");
+
+    public WorkflowVersion Save(string buzzyId, LearnedSkillDraft draft, DateTimeOffset now)
+    {
+        if (!WorkflowStore.IsValidName(draft.Name))
+            throw new ArgumentException($"'{draft.Name}' isn't a valid skill name.", nameof(draft));
+
+        var next = _workflows.LatestVersion(buzzyId, draft.Name) + 1;
+        var plan = draft.Plan with { SkillId = draft.Name, Version = next };
+        var issues = PlanValidator.Validate(plan);
+        if (issues.Count > 0)
+            throw new InvalidOperationException($"The plan isn't valid: {issues[0]}");
+
+        var planJson = PlanJson.Serialize(plan);
+        var validationJson = PlanJson.Serialize(draft.Validation);
+        var manifest = new LearnedManifest(1, draft.Name, next, LearnedManifest.ExcelKind, now,
+            draft.Input, draft.Example, draft.Layout, Hash(draft.Template), Hash(Utf8NoBom.GetBytes(planJson)), Hash(Utf8NoBom.GetBytes(validationJson)),
+            new LearnedApproval(LearnedManifest.ApprovedState, true, draft.TestedAt, draft.TestInputSha256, draft.TestSummary, now),
+            draft.Model, true);
+
+        var sidecar = SidecarOf(buzzyId, draft.Name, next);
+        var staging = Path.Combine(Path.GetDirectoryName(sidecar)!, $".v{next}.tmp-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            File.WriteAllText(Path.Combine(staging, PlanFile), planJson, Utf8NoBom);
+            File.WriteAllText(Path.Combine(staging, ValidationFile), validationJson, Utf8NoBom);
+            File.WriteAllBytes(Path.Combine(staging, PlanValidator.TemplateFileName), draft.Template);
+            File.WriteAllText(Path.Combine(staging, ManifestFile), JsonSerializer.Serialize(manifest, ManifestJson), Utf8NoBom);
+            File.WriteAllText(Path.Combine(staging, SharedFile), draft.SharedPayload, Utf8NoBom);
+            if (Directory.Exists(sidecar))
+                BuzzyStore.DeleteTreeWithoutFollowingLinks(sidecar);
+            Directory.Move(staging, sidecar);
+        }
+        catch
+        {
+            if (Directory.Exists(staging))
+                BuzzyStore.DeleteTreeWithoutFollowingLinks(staging);
+            throw;
+        }
+
+        WorkflowVersion saved;
+        try
+        {
+            saved = _workflows.Save(buzzyId, draft.Name, draft.Description, SkillMarkdown.For(plan, draft.Objective, draft.Assumptions), now);
+        }
+        catch
+        {
+            BuzzyStore.DeleteTreeWithoutFollowingLinks(sidecar);
+            throw;
+        }
+
+        if (saved.Version != next)
+        {
+            BuzzyStore.DeleteTreeWithoutFollowingLinks(sidecar);
+            throw new InvalidOperationException($"Another version of {draft.Name} was saved at the same time; try again.");
+        }
+        return saved;
+    }
+
+    /// <summary>Whether this version has a learned sidecar at all (cheap, no verification).</summary>
+    public bool IsLearned(string buzzyId, string name, int version) =>
+        WorkflowStore.IsValidName(name) && version >= 1 && File.Exists(Path.Combine(SidecarOf(buzzyId, name, version), PlanFile));
+
+    /// <summary>Loads and verifies a version. Every failure is a sentence that says the skill must be
+    /// taught or approved again; nothing half-verified is ever returned.</summary>
+    public LearnedSkillLoad Load(string buzzyId, string name, int version)
+    {
+        if (!IsLearned(buzzyId, name, version))
+            return LearnedSkillLoad.NotLearned;
+
+        var folder = SidecarOf(buzzyId, name, version);
+        string Refuse(string why) => $"The learned skill \"{name}\" (version {version}) can't run: {why} Teach it again, or pin the routine to another version.";
+        try
+        {
+            var manifestPath = Path.Combine(folder, ManifestFile);
+            var templatePath = Path.Combine(folder, PlanValidator.TemplateFileName);
+            if (!File.Exists(manifestPath) || !File.Exists(templatePath) || !File.Exists(Path.Combine(folder, ValidationFile)))
+                return new LearnedSkillLoad(null, Refuse("some of its files are missing."));
+
+            var manifest = JsonSerializer.Deserialize<LearnedManifest>(File.ReadAllText(manifestPath), ManifestJson);
+            if (manifest is null || manifest.Skill != name || manifest.Version != version || manifest.Kind != LearnedManifest.ExcelKind)
+                return new LearnedSkillLoad(null, Refuse("its manifest doesn't describe this version."));
+            if (manifest.Approval?.State != LearnedManifest.ApprovedState)
+                return new LearnedSkillLoad(null, Refuse("it was never approved."));
+
+            var planBytes = File.ReadAllBytes(Path.Combine(folder, PlanFile));
+            var validationBytes = File.ReadAllBytes(Path.Combine(folder, ValidationFile));
+            var template = File.ReadAllBytes(templatePath);
+            if (Hash(planBytes) != manifest.PlanSha256 || Hash(validationBytes) != manifest.ValidationSha256 || Hash(template) != manifest.TemplateSha256)
+                return new LearnedSkillLoad(null, Refuse("its approval no longer holds, because its files were changed after it was approved."));
+
+            if (!PlanJson.TryParse(Encoding.UTF8.GetString(planBytes), out WorkflowPlan? plan, out var planError))
+                return new LearnedSkillLoad(null, Refuse(planError!));
+            if (!PlanJson.TryParse(Encoding.UTF8.GetString(validationBytes), out ValidationSpec? validation, out var validationError))
+                return new LearnedSkillLoad(null, Refuse(validationError!));
+            var issues = PlanValidator.Validate(plan!);
+            if (issues.Count > 0 || plan!.SkillId != name || plan.Version != version)
+                return new LearnedSkillLoad(null, Refuse(issues.Count > 0 ? $"its plan isn't valid ({issues[0]})." : "its plan names a different skill."));
+
+            return new LearnedSkillLoad(new LearnedSkill(name, version, plan, validation!, template, manifest.TemplateLayout, manifest), null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return new LearnedSkillLoad(null, Refuse($"its files couldn't be read ({ex.Message})."));
+        }
+    }
+
+    /// <summary>The newest version that is a learned skill, or null.</summary>
+    public int? LatestLearnedVersion(string buzzyId, string name)
+    {
+        for (var v = _workflows.LatestVersion(buzzyId, name); v >= 1; v--)
+            if (IsLearned(buzzyId, name, v))
+                return v;
+        return null;
+    }
+
+    /// <summary>"Forget this skill": the whole skill folder, every version, its template and its
+    /// record of what was shared (spec §11 delete learning data).</summary>
+    public void Delete(string buzzyId, string name)
+    {
+        if (!WorkflowStore.IsValidName(name))
+            return;
+        var folder = _workflows.FolderOf(buzzyId, name);
+        if (Directory.Exists(folder))
+            BuzzyStore.DeleteTreeWithoutFollowingLinks(folder);
+    }
+
+    internal static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+}
+
+/// <summary>
+/// SKILL.md for a learned skill: the human-readable procedure, generated from the plan (spec §8:
+/// "SKILL.md is the human-readable procedure; workflow.json is the executable plan"). The rules
+/// come from the plan, never from the model; the model's words appear only as the objective and
+/// the assumptions, both already cleaned.
+/// </summary>
+public static class SkillMarkdown
+{
+    public static string For(WorkflowPlan plan, string objective, IReadOnlyList<string> assumptions)
+    {
+        var text = new StringBuilder();
+        text.Append("Learned Excel workflow. Litos runs it with fixed, checked rules; don't reproduce it by hand or with other tools.\n\n");
+        text.Append("## Objective\n").Append(objective.Trim()).Append("\n\n");
+
+        var input = plan.Inputs[0];
+        text.Append("## Inputs\n- One .xlsx workbook")
+            .Append(input.Sheet is null ? "" : $" (sheet \"{input.Sheet}\", or its only sheet with data)")
+            .Append(" with the columns: ").Append(string.Join(", ", input.RequiredColumns)).Append(".\n\n");
+
+        text.Append("## Rules\n");
+        var n = 1;
+        foreach (var step in plan.Steps)
+            text.Append(n++.ToString(CultureInfo.InvariantCulture)).Append(". ").Append(Describe(step)).Append('\n');
+
+        text.Append("\n## Output\n- A new workbook named ").Append(plan.Output.FileNamePattern)
+            .Append(", formatted like the example. Existing files are never replaced.\n\n");
+        text.Append("## Validation\n- Every column the rules need is present.\n- Included + excluded rows = rows in the file.\n")
+            .Append("- Totals are recomputed independently and must match.\n- A value the skill wasn't taught about stops the run.\n")
+            .Append("- Nothing is published if any check fails; the input is never changed.\n");
+        if (assumptions.Count > 0)
+        {
+            text.Append("\n## Assumptions\n");
+            foreach (var assumption in assumptions)
+                text.Append("- ").Append(assumption).Append('\n');
+        }
+        text.Append("\n## Limitations\n- One plain table per sheet; formulas in the example become values; charts and conditional formatting are not reproduced.\n");
+        return text.ToString();
+    }
+
+    internal static string Describe(StepSpec step) => step switch
+    {
+        FilterStep f => f.Operator switch
+        {
+            FilterOperator.Equals => $"Keep only rows where {f.Column} is {f.Value}.",
+            FilterOperator.NotEquals => $"Leave out rows where {f.Column} is {f.Value}.",
+            FilterOperator.In => $"Keep only rows where {f.Column} is one of: {string.Join(", ", f.Values ?? [])}.",
+            FilterOperator.NotIn => $"Leave out rows where {f.Column} is any of: {string.Join(", ", f.Values ?? [])}.",
+            FilterOperator.Gt => $"Keep only rows where {f.Column} is more than {f.Value}.",
+            FilterOperator.Gte => $"Keep only rows where {f.Column} is {f.Value} or more.",
+            FilterOperator.Lt => $"Keep only rows where {f.Column} is less than {f.Value}.",
+            _ => $"Keep only rows where {f.Column} is {f.Value} or less.",
+        },
+        GroupAggregateStep g => $"Group by {string.Join(", ", g.GroupBy)} and work out "
+            + string.Join("; ", g.Aggregates.Select(a => $"{a.As} = {Litos.Office.Learning.PlanAssembler.Describe(a).ToLowerInvariant()}")) + ".",
+        SortStep s => "Sort by " + string.Join(", then ", s.Keys.Select(k => $"{k.Column} {(k.Direction == SortDirection.Ascending ? "ascending" : "descending")}")) + ".",
+        DerivedColumnStep d => $"Work out {d.Name} ({d.Expr.Fn.ToString().ToLowerInvariant()}).",
+        WriteWorkbookStep w => $"Write {string.Join(", ", w.Columns.Select(c => c.As))} to the sheet \"{w.Sheet}\""
+            + (w.IncludeGrandTotal ? $" with a \"{w.GrandTotalLabel ?? "Grand Total"}\" row." : "."),
+        _ => "Unknown step.",
+    };
+}
