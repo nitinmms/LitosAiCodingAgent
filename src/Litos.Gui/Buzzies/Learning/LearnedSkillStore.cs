@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Litos.Gui.Buzzies.Workflows;
+using Litos.Office;
 using Litos.Office.Excel;
 using Litos.Office.Plan;
 
@@ -232,27 +233,31 @@ public sealed class LearnedSkillStore(BuzzyStore store)
 /// SKILL.md for a learned skill: the human-readable procedure, generated from the plan (spec §8:
 /// "SKILL.md is the human-readable procedure; workflow.json is the executable plan"). The rules
 /// come from the plan, never from the model; the model's words appear only as the objective and
-/// the assumptions, both already cleaned.
+/// the assumptions, both already cleaned. Column names, values and sheet names come from cells, so
+/// each is written as one cleaned, quoted line (<see cref="Q"/>): the Buzzy's model reads this file,
+/// and a cell must never be able to add a heading or an instruction to it (design §7).
 /// </summary>
 public static class SkillMarkdown
 {
+    public const int MaxQuotedChars = 80;
+
     public static string For(WorkflowPlan plan, string objective, IReadOnlyList<string> assumptions)
     {
         var text = new StringBuilder();
         text.Append("Learned Excel workflow. Litos runs it with fixed, checked rules; don't reproduce it by hand or with other tools.\n\n");
-        text.Append("## Objective\n").Append(objective.Trim()).Append("\n\n");
+        text.Append("## Objective\n").Append(OneLine(objective, 500)).Append("\n\n");
 
         var input = plan.Inputs[0];
         text.Append("## Inputs\n- One .xlsx workbook")
-            .Append(input.Sheet is null ? "" : $" (sheet \"{input.Sheet}\", or its only sheet with data)")
-            .Append(" with the columns: ").Append(string.Join(", ", input.RequiredColumns)).Append(".\n\n");
+            .Append(input.Sheet is null ? "" : $" (sheet {Q(input.Sheet)}, or its only sheet with data)")
+            .Append(" with the columns: ").Append(List(input.RequiredColumns)).Append(".\n\n");
 
         text.Append("## Rules\n");
         var n = 1;
         foreach (var step in plan.Steps)
             text.Append(n++.ToString(CultureInfo.InvariantCulture)).Append(". ").Append(Describe(step)).Append('\n');
 
-        text.Append("\n## Output\n- A new workbook named ").Append(plan.Output.FileNamePattern)
+        text.Append("\n## Output\n- A new workbook named ").Append(Q(plan.Output.FileNamePattern))
             .Append(", formatted like the example. Existing files are never replaced.\n\n");
         text.Append("## Validation\n- Every column the rules need is present.\n- Included + excluded rows = rows in the file.\n")
             .Append("- Totals are recomputed independently and must match.\n- A value the skill wasn't taught about stops the run.\n")
@@ -261,31 +266,50 @@ public static class SkillMarkdown
         {
             text.Append("\n## Assumptions\n");
             foreach (var assumption in assumptions)
-                text.Append("- ").Append(assumption).Append('\n');
+                text.Append("- ").Append(OneLine(assumption, 200)).Append('\n');
         }
         text.Append("\n## Limitations\n- One plain table per sheet; formulas in the example become values; charts and conditional formatting are not reproduced.\n");
         return text.ToString();
     }
 
+    /// <summary>Text from a file, as one quoted line: no newlines or control characters, no
+    /// marker characters, at most <see cref="MaxQuotedChars"/>, and its own quotes made typographic so
+    /// it can't end the quote early.</summary>
+    public static string Q(string? text) =>
+        "\"" + UntrustedText.Sanitize(text, MaxQuotedChars).Replace('"', '\u201D') + "\"";
+
+    private static string OneLine(string text, int max) => UntrustedText.Sanitize(text, max);
+
+    private static string List(IEnumerable<string> items) => string.Join(", ", items.Select(Q));
+
     internal static string Describe(StepSpec step) => step switch
     {
         FilterStep f => f.Operator switch
         {
-            FilterOperator.Equals => $"Keep only rows where {f.Column} is {f.Value}.",
-            FilterOperator.NotEquals => $"Leave out rows where {f.Column} is {f.Value}.",
-            FilterOperator.In => $"Keep only rows where {f.Column} is one of: {string.Join(", ", f.Values ?? [])}.",
-            FilterOperator.NotIn => $"Leave out rows where {f.Column} is any of: {string.Join(", ", f.Values ?? [])}.",
-            FilterOperator.Gt => $"Keep only rows where {f.Column} is more than {f.Value}.",
-            FilterOperator.Gte => $"Keep only rows where {f.Column} is {f.Value} or more.",
-            FilterOperator.Lt => $"Keep only rows where {f.Column} is less than {f.Value}.",
-            _ => $"Keep only rows where {f.Column} is {f.Value} or less.",
+            FilterOperator.Equals => $"Keep only rows where {Q(f.Column)} is {Q(f.Value)}.",
+            FilterOperator.NotEquals => $"Leave out rows where {Q(f.Column)} is {Q(f.Value)}.",
+            FilterOperator.In => $"Keep only rows where {Q(f.Column)} is one of: {List(f.Values ?? [])}.",
+            FilterOperator.NotIn => $"Leave out rows where {Q(f.Column)} is any of: {List(f.Values ?? [])}.",
+            FilterOperator.Gt => $"Keep only rows where {Q(f.Column)} is more than {Q(f.Value)}.",
+            FilterOperator.Gte => $"Keep only rows where {Q(f.Column)} is {Q(f.Value)} or more.",
+            FilterOperator.Lt => $"Keep only rows where {Q(f.Column)} is less than {Q(f.Value)}.",
+            _ => $"Keep only rows where {Q(f.Column)} is {Q(f.Value)} or less.",
         },
-        GroupAggregateStep g => $"Group by {string.Join(", ", g.GroupBy)} and work out "
-            + string.Join("; ", g.Aggregates.Select(a => $"{a.As} = {Litos.Office.Learning.PlanAssembler.Describe(a).ToLowerInvariant()}")) + ".",
-        SortStep s => "Sort by " + string.Join(", then ", s.Keys.Select(k => $"{k.Column} {(k.Direction == SortDirection.Ascending ? "ascending" : "descending")}")) + ".",
-        DerivedColumnStep d => $"Work out {d.Name} ({d.Expr.Fn.ToString().ToLowerInvariant()}).",
-        WriteWorkbookStep w => $"Write {string.Join(", ", w.Columns.Select(c => c.As))} to the sheet \"{w.Sheet}\""
-            + (w.IncludeGrandTotal ? $" with a \"{w.GrandTotalLabel ?? "Grand Total"}\" row." : "."),
+        GroupAggregateStep g => $"Group by {List(g.GroupBy)} and work out "
+            + string.Join("; ", g.Aggregates.Select(a => $"{Q(a.As)} = {Aggregate(a)}")) + ".",
+        SortStep s => "Sort by " + string.Join(", then ", s.Keys.Select(k => $"{Q(k.Column)} {(k.Direction == SortDirection.Ascending ? "ascending" : "descending")}")) + ".",
+        DerivedColumnStep d => $"Work out {Q(d.Name)} ({d.Expr.Fn.ToString().ToLowerInvariant()}).",
+        WriteWorkbookStep w => $"Write {List(w.Columns.Select(c => c.As))} to the sheet {Q(w.Sheet)}"
+            + (w.IncludeGrandTotal ? $" with a {Q(w.GrandTotalLabel ?? "Grand Total")} row." : "."),
         _ => "Unknown step.",
+    };
+
+    private static string Aggregate(AggregateSpec a) => a.Function switch
+    {
+        AggregateFunction.Sum => $"the total of {Q(a.Column)}",
+        AggregateFunction.Avg => $"the average of {Q(a.Column)}",
+        AggregateFunction.Max => $"the largest {Q(a.Column)}",
+        AggregateFunction.Min => $"the smallest {Q(a.Column)}",
+        _ => "the number of rows",
     };
 }

@@ -99,6 +99,10 @@ public static class RoutineInputSelector
             {
                 sha = Hash(file, limits);
             }
+            catch (OfficeFileException ex)
+            {
+                return InputSelection.Failed(ex.Message);
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return InputSelection.Failed($"'{file.Name}' in '{folder}' couldn't be read: {ex.Message}");
@@ -131,7 +135,7 @@ public static class RoutineInputSelector
     /// <summary>The file's SHA-256, streamed so a large candidate is never held in memory whole.</summary>
     private static string Hash(FileInfo file, OfficeLimits limits)
     {
-        using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = LoadedInput.OpenShared(file.FullName);
         if (stream.Length > limits.MaxFileBytes)
             throw new IOException($"it is larger than the {limits.MaxFileBytes / (1024 * 1024)} MB limit");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

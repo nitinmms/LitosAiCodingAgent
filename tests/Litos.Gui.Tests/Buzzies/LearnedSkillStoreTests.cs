@@ -49,7 +49,7 @@ public class LearnedSkillStoreTests
             Assert.True(File.Exists(Path.Combine(sidecar, file)), file);
         var skillMd = File.ReadAllText(Path.Combine(store.SkillsOf(id), "monthly-regional-sales", "SKILL.md"));
         Assert.Contains("name: monthly-regional-sales", skillMd);
-        Assert.Contains("Keep only rows where Status is Completed.", skillMd);
+        Assert.Contains("Keep only rows where \"Status\" is \"Completed\".", skillMd);
         Assert.Contains("Amounts are rupees.", skillMd);
     }
 
@@ -227,8 +227,8 @@ public class LearnedSkillStoreTests
         var md = SkillMarkdown.For(plan, "Objective.", []);
 
         Assert.Contains("## Rules", md);
-        Assert.Contains("Group by Region and work out Total Sales = total of amount.", md);
-        Assert.Contains("Sort by Region ascending.", md);
+        Assert.Contains("Group by \"Region\" and work out \"Total Sales\" = the total of \"Amount\".", md);
+        Assert.Contains("Sort by \"Region\" ascending.", md);
         Assert.Contains("with a \"Grand Total\" row", md);
         Assert.DoesNotContain("## Assumptions", md);
     }
