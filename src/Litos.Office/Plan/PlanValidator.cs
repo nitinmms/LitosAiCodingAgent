@@ -78,7 +78,9 @@ public static class PlanValidator
                         if (context.Columns.TryGetValue(column, out var real))
                             type = real;
                         else
-                            Issue("inputs[0].requiredColumns", $"The input has no column \"{column}\".");
+                            // The same wording used when the file is read (PlanExecutor, ValidationRunner): a
+                // missing column means the layout changed, which is what the user needs to hear.
+                Issue("inputs[0].requiredColumns", $"Column \"{column}\" is missing. The file layout changed since this skill was learned.");
                     }
                     schema[column] = type;
                 }

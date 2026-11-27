@@ -13,7 +13,7 @@ namespace Litos.Gui.Buzzies.Routines;
 /// </summary>
 public sealed class BuzzyDb
 {
-    private const int SchemaVersion = 2;
+    private const int SchemaVersion = 3;
 
     private readonly string _connectionString;
 
@@ -52,6 +52,24 @@ public sealed class BuzzyDb
             // Phase 2: a routine can follow a saved workflow, pinned to one version.
             Execute(connection, "ALTER TABLE routines ADD COLUMN skill_name TEXT;", transaction);
             Execute(connection, "ALTER TABLE routines ADD COLUMN skill_version INTEGER;", transaction);
+        }
+        if (version < 3)
+        {
+            // Learning Buzzies: a routine can watch a folder for its input, and remembers which files
+            // it has already handled (by content hash, so a renamed or re-sent file isn't redone).
+            Execute(connection, "ALTER TABLE routines ADD COLUMN input_folder TEXT;", transaction);
+            Execute(connection, "ALTER TABLE routines ADD COLUMN input_pattern TEXT;", transaction);
+            Execute(connection, "ALTER TABLE routines ADD COLUMN only_unprocessed INTEGER NOT NULL DEFAULT 1;", transaction);
+            Execute(connection, """
+                CREATE TABLE IF NOT EXISTS routine_processed_inputs (
+                    routine_id TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    run_id TEXT,
+                    processed_at TEXT NOT NULL,
+                    PRIMARY KEY (routine_id, sha256)
+                );
+                """, transaction);
         }
         Execute(connection, $"PRAGMA user_version = {SchemaVersion};", transaction);
         transaction.Commit();
@@ -107,16 +125,19 @@ public sealed class BuzzyDb
         Execute(connection, """
             INSERT INTO routines (id, buzzy_id, name, prompt, trigger, time_of_day, day_of_week, interval_minutes,
                                   time_zone, enabled, max_minutes, max_tokens, missed_runs, created_at, last_scheduled_at,
-                                  skill_name, skill_version)
+                                  skill_name, skill_version, input_folder, input_pattern, only_unprocessed)
             VALUES ($id, $buzzy, $name, $prompt, $trigger, $time, $day, $interval, $zone, $enabled, $maxMinutes,
-                    $maxTokens, $missed, $created, $lastScheduled, $skill, $skillVersion)
+                    $maxTokens, $missed, $created, $lastScheduled, $skill, $skillVersion, $inputFolder, $inputPattern,
+                    $onlyUnprocessed)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, prompt = excluded.prompt, trigger = excluded.trigger,
                 time_of_day = excluded.time_of_day, day_of_week = excluded.day_of_week,
                 interval_minutes = excluded.interval_minutes, time_zone = excluded.time_zone,
                 enabled = excluded.enabled, max_minutes = excluded.max_minutes, max_tokens = excluded.max_tokens,
                 missed_runs = excluded.missed_runs, last_scheduled_at = excluded.last_scheduled_at,
-                skill_name = excluded.skill_name, skill_version = excluded.skill_version;
+                skill_name = excluded.skill_name, skill_version = excluded.skill_version,
+                input_folder = excluded.input_folder, input_pattern = excluded.input_pattern,
+                only_unprocessed = excluded.only_unprocessed;
             """, null,
             ("$id", routine.Id), ("$buzzy", routine.BuzzyId), ("$name", routine.Name), ("$prompt", routine.Prompt),
             ("$trigger", routine.Trigger.ToString()), ("$time", routine.TimeOfDay?.ToString("HH:mm", CultureInfo.InvariantCulture)),
@@ -124,7 +145,9 @@ public sealed class BuzzyDb
             ("$zone", routine.TimeZoneId), ("$enabled", routine.Enabled ? 1 : 0), ("$maxMinutes", routine.MaxMinutes),
             ("$maxTokens", routine.MaxTokens), ("$missed", routine.MissedRuns.ToString()), ("$created", Iso(routine.CreatedAt)),
             ("$lastScheduled", routine.LastScheduledAt is { } at ? Iso(at) : null),
-            ("$skill", routine.SkillName), ("$skillVersion", routine.SkillVersion));
+            ("$skill", routine.SkillName), ("$skillVersion", routine.SkillVersion),
+            ("$inputFolder", routine.InputFolder), ("$inputPattern", routine.InputPattern),
+            ("$onlyUnprocessed", routine.OnlyUnprocessed ? 1 : 0));
     }
 
     public Routine? GetRoutine(string id) =>
@@ -158,6 +181,7 @@ public sealed class BuzzyDb
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
         Execute(connection, "DELETE FROM routine_runs WHERE routine_id = $id", transaction, ("$id", routineId));
+        Execute(connection, "DELETE FROM routine_processed_inputs WHERE routine_id = $id", transaction, ("$id", routineId));
         Execute(connection, "DELETE FROM routines WHERE id = $id", transaction, ("$id", routineId));
         transaction.Commit();
     }
@@ -168,8 +192,43 @@ public sealed class BuzzyDb
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
         Execute(connection, "DELETE FROM routine_runs WHERE buzzy_id = $buzzy", transaction, ("$buzzy", buzzyId));
+        Execute(connection, """
+            DELETE FROM routine_processed_inputs
+            WHERE routine_id IN (SELECT id FROM routines WHERE buzzy_id = $buzzy)
+            """, transaction, ("$buzzy", buzzyId));
         Execute(connection, "DELETE FROM routines WHERE buzzy_id = $buzzy", transaction, ("$buzzy", buzzyId));
         transaction.Commit();
+    }
+
+    // ---- Processed inputs ----------------------------------------------------------------------
+
+    /// <summary>Whether this routine has already handled a file with this content (design §3:
+    /// only-unprocessed). Recorded on success only, so a failed file is picked up again.</summary>
+    public bool IsProcessed(string routineId, string sha256)
+    {
+        using var connection = Open();
+        using var command = Command(connection,
+            "SELECT 1 FROM routine_processed_inputs WHERE routine_id = $id AND sha256 = $sha",
+            null, [("$id", routineId), ("$sha", sha256)]);
+        return command.ExecuteScalar() is not null;
+    }
+
+    /// <summary>Remembers that a file was handled. Idempotent: the same file twice is one row.</summary>
+    public void MarkProcessed(string routineId, string sha256, string path, string? runId, DateTimeOffset at)
+    {
+        using var connection = Open();
+        Execute(connection, """
+            INSERT OR IGNORE INTO routine_processed_inputs (routine_id, sha256, path, run_id, processed_at)
+            VALUES ($id, $sha, $path, $run, $at)
+            """, null, ("$id", routineId), ("$sha", sha256), ("$path", path), ("$run", runId), ("$at", Iso(at)));
+    }
+
+    /// <summary>Forgets every handled file, so the folder's existing files are considered again
+    /// (the user changed the template, or wants a month redone).</summary>
+    public void ClearProcessed(string routineId)
+    {
+        using var connection = Open();
+        Execute(connection, "DELETE FROM routine_processed_inputs WHERE routine_id = $id", null, ("$id", routineId));
     }
 
     // ---- Runs ----------------------------------------------------------------------------------
@@ -269,7 +328,10 @@ public sealed class BuzzyDb
                 CreatedAt: ParseIso(reader.GetString(reader.GetOrdinal("created_at"))),
                 LastScheduledAt: NullableString(reader, "last_scheduled_at") is { } at ? ParseIso(at) : null,
                 SkillName: NullableString(reader, "skill_name"),
-                SkillVersion: NullableInt(reader, "skill_version")));
+                SkillVersion: NullableInt(reader, "skill_version"),
+                InputFolder: NullableString(reader, "input_folder"),
+                InputPattern: NullableString(reader, "input_pattern"),
+                OnlyUnprocessed: reader.GetInt32(reader.GetOrdinal("only_unprocessed")) != 0));
         }
 
         return routines;

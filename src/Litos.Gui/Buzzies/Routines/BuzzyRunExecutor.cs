@@ -7,6 +7,7 @@ using Litos.Agent.Providers;
 using Litos.Agent.Session;
 using Litos.Agent.Streaming;
 using Litos.Agent.Tools;
+using Litos.Gui.Buzzies.Learning;
 using Litos.Gui.Buzzies.Workflows;
 using Litos.Host;
 
@@ -49,7 +50,7 @@ public sealed record BuzzyRunEnvironment(
 /// outside the model (ReadMe_Buzzies.md §7). Nothing in a run depends on the process's current
 /// directory, so it can run while the window shows something else.
 /// </summary>
-public sealed partial class BuzzyRunExecutor(Func<CancellationToken, Task<BuzzyRunEnvironment>> environment) : IBuzzyRunExecutor
+public sealed partial class BuzzyRunExecutor(Func<CancellationToken, Task<BuzzyRunEnvironment>> environment, BuzzyDb? database = null) : IBuzzyRunExecutor
 {
     private const int MaxSummaryChars = 600;
 
@@ -63,9 +64,6 @@ public sealed partial class BuzzyRunExecutor(Func<CancellationToken, Task<BuzzyR
     public async Task<RunOutcome> RunAsync(RunRequest request, CancellationToken ct)
     {
         var env = await environment(ct);
-        var model = env.ModelFor(request.Profile);
-        if (string.IsNullOrEmpty(model))
-            return new RunOutcome(RunStatus.Failed, null, "No model is selected. Pick one with /model, then run it again.", 0, 0, []);
 
         var profile = request.Profile;
         var routine = request.Routine;
@@ -82,6 +80,22 @@ public sealed partial class BuzzyRunExecutor(Func<CancellationToken, Task<BuzzyR
                 return new RunOutcome(RunStatus.Failed, null,
                     $"The workflow \"{routine.SkillName}\" version {routine.SkillVersion} that this routine follows is missing. Edit the routine to choose a version.", 0, 0, []);
         }
+
+        // A learned Excel workflow runs its fixed rules with no model, so it comes before the model
+        // check (design §3 BuzzyRunExecutor branch): a learned routine works with no model selected.
+        if (workflow is not null)
+        {
+            var learnedStore = new LearnedSkillStore(store);
+            var learned = learnedStore.Load(profile.Id, workflow.Name, workflow.Version);
+            if (learned.Error is not null)
+                return new RunOutcome(RunStatus.Failed, null, learned.Error, 0, 0, []);
+            if (learned.Skill is { } skill)
+                return await LearnedWorkflowRunner.RunAsync(request, store, skill, database, request.StartedAt, ct: ct);
+        }
+
+        var model = env.ModelFor(profile);
+        if (string.IsNullOrEmpty(model))
+            return new RunOutcome(RunStatus.Failed, null, "No model is selected. Pick one with /model, then run it again.", 0, 0, []);
 
         // Unattended: no shell, no replacing earlier results, and memories are only proposed.
         var registry = BuzzyToolPolicy.Build(env.AvailableTools, profile, env.Tools with

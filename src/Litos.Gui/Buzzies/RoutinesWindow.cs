@@ -340,7 +340,7 @@ public sealed class RoutinesWindow : Window
     private async Task EditAsync(Routine? routine)
     {
         var buzzies = _store.List();
-        var saved = await RoutineEditorWindow.ShowAsync(this, routine, buzzies, routine?.BuzzyId ?? _preselectBuzzyId);
+        var saved = await RoutineEditorWindow.ShowAsync(this, routine, buzzies, routine?.BuzzyId ?? _preselectBuzzyId, store: _store);
         if (saved is null)
             return;
         _scheduler.Database.SaveRoutine(saved);

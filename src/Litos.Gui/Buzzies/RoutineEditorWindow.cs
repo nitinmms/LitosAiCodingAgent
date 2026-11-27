@@ -4,6 +4,8 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
+using Litos.Gui.Buzzies.Learning;
 using Litos.Gui.Buzzies.Routines;
 
 namespace Litos.Gui.Buzzies;
@@ -47,16 +49,34 @@ public sealed class RoutineEditorWindow : Window
     private readonly TextBlock _toolsText = new() { TextWrapping = TextWrapping.Wrap, Foreground = Dim, FontSize = 12 };
     private readonly TextBlock _error = new() { Foreground = Warn, TextWrapping = TextWrapping.Wrap, IsVisible = false };
 
+    // Learned Excel routines (design §3): a watched folder, a pattern and only-unprocessed. The
+    // prompt and token fields don't apply, since a learned run never calls a model.
+    private readonly StackPanel _inputSection = new() { Spacing = 8, IsVisible = false };
+    private readonly TextBox _inputFolder = new() { PlaceholderText = "Folder to watch, inside the workspace or a granted folder" };
+    private readonly Button _pickFolder = new() { Content = "Choose…" };
+    private readonly TextBox _inputPattern = new() { Width = 200, Text = RoutineInputSpec.DefaultPattern };
+    private readonly CheckBox _onlyUnprocessed = new() { Content = "Skip files this routine has already done", IsChecked = true };
+    private readonly TextBlock _promptLabel = Label("What should it do each time?");
+    private readonly TextBlock _maxTokensLabel = Muted("thousand tokens at most");
+    private readonly BuzzyStore? _store;
+    private readonly bool _isLearned;
+
     public RoutineEditorWindow() : this(null, [], null)
     {
         // Parameterless constructor for the Avalonia designer/loader.
     }
 
-    public RoutineEditorWindow(Routine? existing, IReadOnlyList<BuzzyProfile> buzzies, string? preselectBuzzyId, Routine? draft = null)
+    /// <param name="store">Used only to tell whether the routine follows a learned Excel workflow,
+    /// which changes the form: a learned run has a watched folder instead of a prompt and a model.</param>
+    public RoutineEditorWindow(Routine? existing, IReadOnlyList<BuzzyProfile> buzzies, string? preselectBuzzyId,
+        Routine? draft = null, BuzzyStore? store = null)
     {
         _existing = existing;
         _source = existing ?? draft;
         _buzzies = buzzies;
+        _store = store;
+        _isLearned = store is not null && _source is { FollowsWorkflow: true } follows
+            && new LearnedSkillStore(store).IsLearned(follows.BuzzyId, follows.SkillName!, follows.SkillVersion!.Value);
         Title = existing is null ? "New routine" : $"Edit routine — {existing.Name}";
         Width = 660;
         SizeToContent = SizeToContent.Height;
@@ -73,7 +93,10 @@ public sealed class RoutineEditorWindow : Window
         _followWorkflow.IsVisible = _source?.FollowsWorkflow == true;
         _followWorkflow.IsChecked = _followWorkflow.IsVisible;
         _followWorkflow.Content = _source?.FollowsWorkflow == true
-            ? $"Follow the saved workflow \"{_source.SkillName}\" (version {_source.SkillVersion}) each time"
+            ? _isLearned
+                ? $"Run the learned workflow \"{_source.SkillName}\" (version {_source.SkillVersion}) each time. "
+                  + "Its fixed rules are applied with no AI model, so this costs nothing to run."
+                : $"Follow the saved workflow \"{_source.SkillName}\" (version {_source.SkillVersion}) each time"
             : null;
         if (_source is { } from)
         {
@@ -86,12 +109,29 @@ public sealed class RoutineEditorWindow : Window
             _maxMinutes.Value = from.MaxMinutes;
             _maxTokens.Value = from.MaxTokens / 1000;
             _catchUp.IsChecked = from.MissedRuns == MissedRunPolicy.CatchUpOnce;
+            _inputFolder.Text = from.InputFolder;
+            _inputPattern.Text = from.InputPattern ?? RoutineInputSpec.DefaultPattern;
+            _onlyUnprocessed.IsChecked = from.OnlyUnprocessed;
         }
         else
         {
             _schedule.SelectedIndex = (int)RoutineTrigger.Daily;
         }
         _schedule.SelectionChanged += (_, _) => RefreshWhen();
+
+        _pickFolder.Click += (_, _) => _ = PickFolderAsync();
+        _inputSection.IsVisible = _isLearned;
+        if (_isLearned)
+        {
+            // A learned run needs no prompt, model or token budget, so those fields are hidden.
+            _promptLabel.IsVisible = _prompt.IsVisible = false;
+            _maxTokens.IsVisible = false;
+            _maxTokensLabel.IsVisible = false;
+            _inputSection.Children.Add(Label("Folder to watch"));
+            _inputSection.Children.Add(FolderRow());
+            _inputSection.Children.Add(PatternRow());
+            _inputSection.Children.Add(_onlyUnprocessed);
+        }
 
         var save = new Button { Content = existing is null ? "Create routine" : "Save", IsDefault = true };
         save.Click += (_, _) => Accept();
@@ -109,13 +149,14 @@ public sealed class RoutineEditorWindow : Window
                     new TextBlock { Text = Title, FontSize = 18, FontWeight = FontWeight.SemiBold },
                     Label("Buzzy"), _buzzy,
                     Label("Name"), _name,
-                    Label("What should it do each time?"), _prompt, _followWorkflow,
+                    _promptLabel, _prompt, _followWorkflow,
+                    _inputSection,
                     Label("When"), _schedule, _whenRow,
                     Label("Limits for each run"),
                     new StackPanel
                     {
                         Orientation = Orientation.Horizontal, Spacing = 8,
-                        Children = { _maxMinutes, Muted("minutes at most"), _maxTokens, Muted("thousand tokens at most") },
+                        Children = { _maxMinutes, Muted("minutes at most"), _maxTokens, _maxTokensLabel },
                     },
                     _catchUp,
                     new Border
@@ -144,8 +185,60 @@ public sealed class RoutineEditorWindow : Window
     }
 
     /// <param name="draft">A new routine prefilled from elsewhere (Repeat every…), saved as new.</param>
-    public static Task<Routine?> ShowAsync(Window owner, Routine? existing, IReadOnlyList<BuzzyProfile> buzzies, string? preselectBuzzyId, Routine? draft = null) =>
-        new RoutineEditorWindow(existing, buzzies, preselectBuzzyId, draft).ShowDialog<Routine?>(owner);
+    /// <param name="store">Passed so a learned Excel routine shows the watched-folder fields.</param>
+    public static Task<Routine?> ShowAsync(Window owner, Routine? existing, IReadOnlyList<BuzzyProfile> buzzies,
+        string? preselectBuzzyId, Routine? draft = null, BuzzyStore? store = null) =>
+        new RoutineEditorWindow(existing, buzzies, preselectBuzzyId, draft, store).ShowDialog<Routine?>(owner);
+
+    private Control FolderRow()
+    {
+        var row = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(_pickFolder, Dock.Right);
+        _pickFolder.Margin = new Thickness(8, 0, 0, 0);
+        row.Children.Add(_pickFolder);
+        row.Children.Add(_inputFolder);
+        return row;
+    }
+
+    private Control PatternRow() => new StackPanel
+    {
+        Orientation = Orientation.Horizontal, Spacing = 8,
+        Children = { Muted("Files matching"), _inputPattern, Muted("such as Sales *.xlsx") },
+    };
+
+    private async Task PickFolderAsync()
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = "Choose the folder to watch for input files",
+            AllowMultiple = false,
+        });
+        if (folders.Count == 0)
+            return;
+
+        var chosen = folders[0].TryGetLocalPath();
+        if (chosen is null)
+        {
+            ShowError("That folder can't be reached from this computer.");
+            return;
+        }
+
+        // Refused here exactly as a run would refuse it, so a bad folder is caught while editing.
+        var buzzy = SelectedBuzzy();
+        if (buzzy is null || _store is null)
+        {
+            ShowError("Create a Buzzy first.");
+            return;
+        }
+        var resolution = WorkspacePathGuard.Resolve(_store.WorkspaceOf(buzzy.Id), buzzy.Folders, chosen, WorkspacePathGuard.Access.Read);
+        if (!resolution.IsAllowed)
+        {
+            ShowError(resolution.Error!);
+            return;
+        }
+        _error.IsVisible = false;
+        _inputFolder.Text = resolution.FullPath;
+    }
 
     private RoutineTrigger Trigger => (RoutineTrigger)Math.Max(0, _schedule.SelectedIndex);
 
@@ -182,6 +275,16 @@ public sealed class RoutineEditorWindow : Window
             return;
         }
 
+        if (_isLearned)
+        {
+            _toolsText.Text =
+                $"{buzzy.Name}'s learned rules are applied to one file at a time with no AI model and no tools, " +
+                "so nothing is sent anywhere and a run costs nothing. The report is saved in the workspace's reports folder; " +
+                "the input file is never changed. A file this routine has already done is skipped. " +
+                "Routines run only while Litos is open; closing the window keeps Litos running in the tray.";
+            return;
+        }
+
         var tools = buzzy.Tools.Concat(BuzzyToolPolicy.AlwaysGranted).Distinct()
             .Where(t => BuzzyToolPolicy.Grantable.Contains(t) && t != BuzzyToolNames.Shell).Order();
         _toolsText.Text =
@@ -214,10 +317,35 @@ public sealed class RoutineEditorWindow : Window
             ShowError("Create a Buzzy first.");
             return;
         }
-        if (name.Length == 0 || prompt.Length == 0)
+        if (name.Length == 0 || (prompt.Length == 0 && !_isLearned))
         {
             ShowError("Give the routine a name and say what it should do.");
             return;
+        }
+
+        // A learned workflow watches a folder instead: the folder must resolve for this Buzzy right
+        // now, so a routine never saves pointing somewhere a run would refuse.
+        string? folder = null;
+        if (_isLearned)
+        {
+            var typed = _inputFolder.Text?.Trim() ?? "";
+            if (typed.Length == 0)
+            {
+                ShowError("Choose the folder this routine should watch for input files.");
+                return;
+            }
+            if (_store is null)
+            {
+                ShowError("The folder can't be checked in this window.");
+                return;
+            }
+            var resolution = WorkspacePathGuard.Resolve(_store.WorkspaceOf(buzzy.Id), buzzy.Folders, typed, WorkspacePathGuard.Access.Read);
+            if (!resolution.IsAllowed)
+            {
+                ShowError(resolution.Error!);
+                return;
+            }
+            folder = resolution.FullPath;
         }
 
         var routine = new Routine(
@@ -240,7 +368,10 @@ public sealed class RoutineEditorWindow : Window
                 : DateTimeOffset.UtcNow,
             LastScheduledAt: _existing is null ? null : DateTimeOffset.UtcNow,
             SkillName: _followWorkflow.IsChecked == true ? _source?.SkillName : null,
-            SkillVersion: _followWorkflow.IsChecked == true ? _source?.SkillVersion : null);
+            SkillVersion: _followWorkflow.IsChecked == true ? _source?.SkillVersion : null,
+            InputFolder: folder,
+            InputPattern: _isLearned ? _inputPattern.Text?.Trim() ?? RoutineInputSpec.DefaultPattern : null,
+            OnlyUnprocessed: _onlyUnprocessed.IsChecked != false);
         Close(routine);
     }
 

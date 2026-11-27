@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Litos.Agent.Streaming;
 using Litos.Gui.Buzzies;
+using Litos.Gui.Buzzies.Learning;
 using Litos.Gui.Buzzies.Routines;
 using Litos.Gui.Buzzies.Workflows;
 
@@ -144,8 +145,8 @@ public sealed partial class MainWindow
             return;
         }
 
-        var draft = RepeatDraft(profile, request, workflow, DateTimeOffset.UtcNow);
-        var saved = await RoutineEditorWindow.ShowAsync(this, null, Buzzies.List(), profile.Id, draft);
+        var draft = RepeatDraft(profile, request, workflow, DateTimeOffset.UtcNow, Buzzies);
+        var saved = await RoutineEditorWindow.ShowAsync(this, null, Buzzies.List(), profile.Id, draft, Buzzies);
         if (saved is null)
             return;
 
@@ -157,17 +158,23 @@ public sealed partial class MainWindow
 
     /// <summary>The routine Repeat every… proposes: the same request, every Friday at 17:00 (the
     /// doc's "Repeat Every Friday"), following the workflow saved in this conversation if there is one.</summary>
-    internal static Routine RepeatDraft(BuzzyProfile profile, string request, WorkflowVersion? workflow, DateTimeOffset now)
+    /// <param name="store">When the pinned workflow is a learned Excel skill, the draft starts as one:
+    /// the folder is left for the user to pick in the editor, since only it knows what to watch.</param>
+    internal static Routine RepeatDraft(BuzzyProfile profile, string request, WorkflowVersion? workflow, DateTimeOffset now,
+        BuzzyStore? store = null)
     {
         var oneLine = request.ReplaceLineEndings(" ").Trim();
         var name = workflow is not null
             ? char.ToUpperInvariant(workflow.Name[0]) + workflow.Name[1..].Replace('-', ' ')
             : oneLine.Length <= 48 ? oneLine : oneLine[..48].TrimEnd() + "…";
+        var learned = store is not null && workflow is not null
+            && new LearnedSkillStore(store).IsLearned(profile.Id, workflow.Name, workflow.Version);
         return new Routine(
             Id: Guid.NewGuid().ToString("n"),
             BuzzyId: profile.Id,
             Name: name.Length == 0 ? "Repeat" : name,
-            Prompt: request.Trim(),
+            // A learned run takes its instructions from its own plan, not from a prompt.
+            Prompt: learned ? LearnedRoutinePrompt : request.Trim(),
             Trigger: RoutineTrigger.Weekly,
             TimeOfDay: new TimeOnly(17, 0),
             Day: DayOfWeek.Friday,
@@ -179,8 +186,14 @@ public sealed partial class MainWindow
             MissedRuns: MissedRunPolicy.Skip,
             CreatedAt: now,
             SkillName: workflow?.Name,
-            SkillVersion: workflow?.Version);
+            SkillVersion: workflow?.Version,
+            InputPattern: learned ? RoutineInputSpec.DefaultPattern : null,
+            OnlyUnprocessed: true);
     }
+
+    /// <summary>The prompt a learned routine stores: a fixed sentence, because its rules come from
+    /// its plan. Kept so a routine row always reads sensibly.</summary>
+    internal const string LearnedRoutinePrompt = "Run the learned workflow";
 
     private async Task ReviewMemoriesAsync(BuzzyProfile profile)
     {

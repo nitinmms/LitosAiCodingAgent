@@ -26,7 +26,7 @@ public sealed partial class MainWindow
         try
         {
             var db = new BuzzyDb(Buzzies.DatabasePath);
-            _routines = new RoutineScheduler(db, Buzzies, new BuzzyRunExecutor(SnapshotRunEnvironmentAsync), options: new RoutineSchedulerOptions
+            _routines = new RoutineScheduler(db, Buzzies, new BuzzyRunExecutor(SnapshotRunEnvironmentAsync, db), options: new RoutineSchedulerOptions
             {
                 // A local model serves one request at a time, so don't queue three behind it.
                 MaxConcurrent = () => _session.ProviderName == "local" ? 1 : 3,

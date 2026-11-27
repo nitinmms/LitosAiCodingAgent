@@ -30,11 +30,22 @@ public sealed record Routine(
     DateTimeOffset CreatedAt,
     DateTimeOffset? LastScheduledAt = null,
     string? SkillName = null,
-    int? SkillVersion = null)
+    int? SkillVersion = null,
+    string? InputFolder = null,
+    string? InputPattern = null,
+    bool OnlyUnprocessed = true)
 {
     /// <summary>True when the routine follows a saved workflow (Phase 2's Remember This Workflow),
     /// pinned to the version the user approved: a newer version is used only once the user moves it.</summary>
     public bool FollowsWorkflow => SkillName is not null && SkillVersion is >= 1;
+
+    /// <summary>True when it watches a folder for its input instead of being handed a file: how a
+    /// learned Excel workflow runs (design §3, decision 4: watched folder + pattern + only-unprocessed).</summary>
+    public bool UsesInputFolder => InputFolder is not null;
+
+    /// <summary>The watched folder, the file pattern and the only-unprocessed switch as one value.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RoutineInputSpec Input => new(InputFolder, InputPattern, OnlyUnprocessed);
 
     public const int DefaultMaxMinutes = 10;
     public const int DefaultMaxTokens = 200_000;

@@ -38,15 +38,19 @@ internal static class LearningFiles
         ["North", 120m, "Completed"], ["South", 80m, "Completed"], ["South", 40m, "Cancelled"], ["East", 50m, "Completed"]));
 }
 
-/// <summary>A provider that fails the way a down network or a bad key does.</summary>
+/// <summary>A provider that fails the way a down network or a bad key does. It records every
+/// request, so a test can prove a path never reached a model.</summary>
 internal sealed class ThrowingChatProvider(Exception error) : IChatProvider
 {
     public string ProviderName => "throwing";
+
+    public List<ChatRequest> Requests { get; } = [];
 
     public Task<IReadOnlyList<ModelInfo>> ListModelsAsync(CancellationToken ct) => Task.FromResult<IReadOnlyList<ModelInfo>>([]);
 
     public async IAsyncEnumerable<AgentEvent> StreamAsync(ChatRequest request, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
+        Requests.Add(request);
         await Task.Yield();
         throw error;
 #pragma warning disable CS0162
