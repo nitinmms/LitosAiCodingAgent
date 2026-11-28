@@ -6,7 +6,8 @@ using DocumentFormat.OpenXml.Wordprocessing;
 namespace Litos.Office.Word;
 
 /// <summary>One element's contribution to its paragraph's text, at <see cref="Offset"/>: a
-/// <c>w:t</c> (its text), or a tab, break or no-break hyphen (one character).</summary>
+/// <c>w:t</c> (its text), or a tab, break or no-break hyphen (one character: \t, \n, U+2011). Only
+/// <c>w:t</c> pieces can hold a value, and a value never contains those three characters.</summary>
 public sealed record TextPiece(Run Run, OpenXmlElement Element, int Offset, string Text)
 {
     public bool IsText => Element is Text;
@@ -50,7 +51,7 @@ public static class WordText
                     Text t => t.Text,
                     TabChar or PositionalTab => "\t",
                     Break or CarriageReturn => "\n",
-                    NoBreakHyphen => "-",
+                    NoBreakHyphen => "\u2011",
                     _ => null,
                 };
                 if (string.IsNullOrEmpty(text))

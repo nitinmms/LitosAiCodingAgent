@@ -129,12 +129,19 @@ public enum ScalarKind
 
     /// <summary>The month before the one the report is made in (November's report, run in early December).</summary>
     PreviousMonth,
+
+    /// <summary>The example's own text, kept as it was: what the user chose for a value that
+    /// shouldn't change from report to report.</summary>
+    Fixed,
 }
 
-public sealed record ScalarSource(ScalarKind Kind, string? Column = null);
+/// <summary>Where a field's value comes from. <paramref name="Column"/> for a grand total, min or
+/// max; <paramref name="Text"/> for a fixed value only.</summary>
+public sealed record ScalarSource(ScalarKind Kind, string? Column = null, string? Text = null);
 
 /// <summary>A value written into the report's text where the example had one. Exactly one of
-/// <paramref name="Number"/> or <paramref name="Date"/>, to match what the source produces.</summary>
+/// <paramref name="Number"/> or <paramref name="Date"/>, to match what the source produces; neither
+/// for a fixed text.</summary>
 public sealed record DocumentField(string Id, ScalarSource Source, NumberFormat? Number = null, DateFormat? Date = null);
 
 public sealed record PlanOutput(string Format, string FileNamePattern, bool Overwrite);

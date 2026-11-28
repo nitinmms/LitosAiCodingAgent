@@ -157,6 +157,21 @@ public static class TextValues
         return candidates.FirstOrDefault(f => cells.All(c => FormatNumber(c.Value, f) == c.Text));
     }
 
+    /// <summary>A format learned only from values under 1,000 shows no grouping, yet next month's
+    /// 12,34,567 must not come out as 1234567. Below 1,000 every grouping writes the same text, so
+    /// choosing one can't change what the example says: <paramref name="preferred"/> when given,
+    /// else Indian for a rupee amount and Western otherwise. A value of 1,000 or more written
+    /// without separators really is ungrouped, and stays so.</summary>
+    public static NumberFormat Widen(NumberFormat format, decimal largestMagnitude, Grouping? preferred = null)
+    {
+        if (format.Grouping != Grouping.None || largestMagnitude >= 1000)
+            return format;
+        var grouping = preferred is { } p and not Grouping.None ? p
+            : IsRupee(format.Prefix.Trim() + format.Suffix.Trim()) ? Grouping.Indian
+            : Grouping.Western;
+        return format with { Grouping = grouping };
+    }
+
     /// <summary>The first pattern (in <see cref="DatePatterns"/> order) that reads and writes back
     /// every one of these texts, or null. Days of 10 and over read the same with "d" and "dd", so a
     /// single cell can't decide; the column as a whole does.</summary>

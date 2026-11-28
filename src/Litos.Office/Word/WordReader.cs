@@ -158,7 +158,7 @@ public static class WordReader
             return Unusable("it has merged cells. Unmerge them so each value has its own cell.");
 
         var headerCells = rows[0].Elements<TableCell>().ToList();
-        var headers = headerCells.Select(c => Clip(WordText.TextOf(c).ReplaceLineEndings(" "), 200)).ToList();
+        var headers = headerCells.Select(HeadingOf).ToList();
         if (headers.Count == 0)
             return Unusable("its first row is empty.");
         if (headers.Any(h => h.Length == 0))
@@ -197,6 +197,10 @@ public static class WordReader
         return new ReportTable(index, Data.Table.From(headers, typed), formats, positions.Count > 0 ? positions[0] : 1, hasTotal ? positions[^1] : null, null);
     }
 
+    /// <summary>A heading cell's name: its text on one line, at most 200 characters. The read-back
+    /// check uses the same, so a heading typed over two lines compares as it was learned.</summary>
+    public static string HeadingOf(TableCell cell) => Clip(WordText.TextOf(cell).ReplaceLineEndings(" "), 200);
+
     /// <summary>A number or date format that every non-empty cell of the column reads in and
     /// writes back exactly; otherwise text.</summary>
     internal static ColumnFormat FormatOf(IReadOnlyList<string> cells)
@@ -213,7 +217,7 @@ public static class WordReader
             numbers.Add((text, value, format));
         }
         if (numbers.Count == filled.Count && TextValues.CommonFormat(numbers) is { } common)
-            return new ColumnFormat(Number: common);
+            return new ColumnFormat(Number: TextValues.Widen(common, numbers.Max(n => Math.Abs(n.Item2))));
 
         return TextValues.CommonDateFormat(filled) is { } date ? new ColumnFormat(Date: date) : ColumnFormat.Text;
     }

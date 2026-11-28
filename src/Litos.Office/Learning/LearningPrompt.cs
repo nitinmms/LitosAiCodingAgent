@@ -18,9 +18,11 @@ public static class LearningPrompt
     public sealed record Built(string Prompt, string SharedPayload);
 
     public const string Instructions = """
-        You are helping a Litos Buzzy learn a repetitive Excel task from an example. Litos has already
-        compared the user's original workbook with the completed example and worked out the possible
-        rules; each one has been checked against the files. Your job is only to:
+        You are helping a Litos Buzzy learn a repetitive report task from an example. Litos has already
+        compared the user's original workbook with the completed example (an Excel workbook or a Word
+        report) and worked out the possible rules; each one has been checked against the files.
+        Decisions whose id starts with "field:" are values in a Word report's text: choose what each
+        value is. Your job is only to:
 
         1. choose one candidate id for each decision (prefer Litos's order unless the user's
            explanation says otherwise),

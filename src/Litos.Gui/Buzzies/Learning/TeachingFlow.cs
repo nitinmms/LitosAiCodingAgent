@@ -324,7 +324,7 @@ public sealed class TeachingFlow
         bool Mine(PlanIssue issue) => field == TeachingName.OutputSheet
             ? issue.Path.StartsWith("steps[", StringComparison.Ordinal) && issue.Path.EndsWith(".sheet", StringComparison.Ordinal)
             : issue.Path == "output.fileNamePattern";
-        return PlanAssembler.Build(_candidates, _selection, names).Issues.FirstOrDefault(Mine)?.Message;
+        return PlanAssembler.Build(_candidates, _selection, names, Analysis.Word?.Table?.Formats).Issues.FirstOrDefault(Mine)?.Message;
     }
 
     private void ThrowIfSaved()
@@ -342,6 +342,7 @@ public sealed class TeachingFlow
     {
         SlotKind.Filter => "The example fits more than one rule for which rows to keep. Which one did you use?",
         SlotKind.Aggregate => $"More than one calculation gives the example's \"{slot.Key}\". Which one is right?",
+        SlotKind.Field => $"What is {slot.Title} in your report?",
         _ => $"Which option is right for \"{slot.Title}\"?",
     };
 }

@@ -1,6 +1,6 @@
 # Learning Buzzies (Word reports): implementation design
 
-Spec stage 5 of `ReadMeLearningBuzziesSimpleMVP.md` §7 ("Word: monthly inspection report"). It builds on the finished Excel MVP (`LearningBuzzies_ExcelDesign.md`, steps 0–11, up to 0dadb5a and 32c3e19). Status: **approved 2026-11-28; being built (W1–W4 done).**
+Spec stage 5 of `ReadMeLearningBuzziesSimpleMVP.md` §7 ("Word: monthly inspection report"). It builds on the finished Excel MVP (`LearningBuzzies_ExcelDesign.md`, steps 0–11, up to 0dadb5a and 32c3e19). Status: **approved 2026-11-28; W1–W7 built and tested. The wizard window itself hasn't been clicked through, and macOS is unchecked (§9).**
 
 ## 0. Decisions (user, 2026-11-28)
 
@@ -159,7 +159,7 @@ That's about 7 days, against the spec's 2–3. The extra time goes on run normal
 2. fields in headers and footers (body only);
 3. Indian grouping (Western grouping only). Parenthesised negatives were already cut in W1.
 
-## 7a. Built differently from the design (W1–W4)
+## 7a. Built differently from the design
 - **Shared step base.** `WriteWorkbookStep` and `WriteDocumentStep` share an abstract `WriteStep` (template, columns, grand total, label), so the executor and `ValidationRunner` don't branch. Column formats live on `ColumnMap` as optional `number`/`date`, so they are null and omitted for Excel and an Excel plan's JSON is unchanged. There is no separate `DocumentTable` record.
 - **The read-back compares text, not values.** The Word path runs `ValidationRunner` without `writtenBack` and adds `WordReportCheck`'s three checks:
   - the saved table reads back as exactly the text written (`roundtrip`);
@@ -172,6 +172,28 @@ That's about 7 days, against the spec's 2–3. The extra time goes on run normal
   - `OutputPublisher.NameFor` takes the extension.
   - `RunInputs.Layout` is nullable, and only the Excel path needs it.
   - A `ColumnMin`/`ColumnMax` field is taken over all source rows.
+
+- **W5–W6**
+  - **A `fixed` source kind** (`ScalarSource.Text`). "Keep it as it is" writes the example's own text back, so the template is cut once, at analysis, with a placeholder for every proposed field. The text is bounded, on one line, and has no braces.
+  - **A count match is always asked.** A "2" is as likely to be "Section 2" as the number of rows. A unique total is proposed outright.
+  - **`TextValues.Widen`.** A format learned only from values under 1,000 shows no grouping, so it takes the grouping of the table column it totals. Failing that, rupee amounts get Indian grouping and others Western. Without this, next month's ₹12,34,567 would have come out as ₹1234567.
+  - **No-break hyphens read as U+2011.** That way a matched value can never cross into a piece that isn't `w:t`.
+  - **`FieldInference.Replay`.** It checks the data fields against the example the way `ReplayVerifier` checks the table, so a different row rule that changes a total is caught before Save.
+  - **Two Gui fixes.** `TeachingFlow.NameIssue` passes the Word formats; without them a `.docx` name was refused as "must end in .xlsx". Field slots get their own "Fields in the report's text" section, the sheet-name box is hidden for Word, and the example picker accepts `.docx`.
+- **W7 hardening found one real bug.** A table heading typed over two lines is normalised to one line when read, but the read-back compared the raw text, so every run of such a skill would have failed. Both now use `WordReader.HeadingOf`.
+
+## 9. Live pass (2026-11-28)
+- **Word 16 wrote the example itself through COM**, with a Title style, a bold month, the total in italics ("Rs. 600"), a "Grid Table 4" table with a bold totals row, a header, and a footer with a PAGE field.
+- **The headless Gui teaching path learned it** (`SkillLearner` → `TeachingFlow` → test on a fresh file):
+  - three field slots: the month (asked), the total (proposed) and the region count (asked);
+  - "1800" noted as fixed text;
+  - the footer's PAGE field correctly not offered as a field;
+  - replay passed, and all 11 checks passed.
+- **Word 16 opened the output with no repair and alerts off.** It showed "Rs. 12,34,767 across 3 regions", three rows in the original table style, the bold month, and the header and footer. "Page 0" in the footer is Word recomputing the PAGE field without pagination in a hidden session: the field's XML is identical in the example and the output.
+- **Not done:**
+  - clicking through `TeachBuzzyWindow` in the running Gui (its changes are the picker filter, the Fields section and the hidden sheet box);
+  - macOS;
+  - a real scheduler tick of a Word routine. `BuzzyRunExecutor` is covered by `LearnedRunnerTests` with a provider that throws if called.
 
 ## 8. Not verified (check when implementing)
 - Whether `OpenXmlValidator` (3.4.1) flags documents saved by current Word 16 that Word itself opens happily. If it does, filter to the error ids the Excel pass found harmless, and record which.

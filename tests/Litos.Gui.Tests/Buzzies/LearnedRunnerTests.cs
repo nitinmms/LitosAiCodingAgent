@@ -72,6 +72,55 @@ public sealed class LearnedRunnerTests : IDisposable
         return new LearnedSkillStore(_store).Save(_buzzy.Id, learned, Now);
     }
 
+    /// <summary>Teaches the Word report from its fixture, every question answered, and saves it.</summary>
+    private WorkflowVersion TeachWord(string name = "monthly-sales-report")
+    {
+        var analysis = SkillLearner.Analyze(LearningFiles.SalesRaw(), LearningFiles.SalesReport(), null);
+        var flow = TeachingFlow.From(analysis, LearningReply.Fallback(analysis.Candidates, "Sales Report.docx"), "test-model");
+        flow.Choose("filter:rows", flow.Candidates.Slot("filter:rows")!.Options.Single(o => o.Description == "Only rows where Status is Completed").Id);
+        flow.Choose("field:f1", "d1");
+        flow.Choose("field:f3", "v1");
+        flow.Rename(TeachingName.SkillName, name);
+        flow.TestAsync(LearningFiles.SalesFresh(), Path.Combine(_temp.Path, "teach-out"), Now, default).GetAwaiter().GetResult();
+        flow.OutputChecked = true;
+        return flow.Save(new LearnedSkillStore(_store), _buzzy.Id, Now);
+    }
+
+    [Fact]
+    public async Task ALearnedWordRoutine_RunsWithNoModel_AndWritesTheReport()
+    {
+        TeachWord();
+        var inbox = Inbox();
+        File.WriteAllBytes(Path.Combine(inbox, "Sales_Dec.xlsx"), LearningFiles.SalesFresh().Bytes);
+
+        var outcome = await Executor(model: "").RunAsync(Request(LearnedRoutine(inbox, "monthly-sales-report")), default);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.Empty(_provider.Requests);
+        var output = Assert.Single(outcome.Outputs);
+        Assert.EndsWith(".docx", output);
+        using var doc = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Open(Path.Combine(_store.WorkspaceOf(_buzzy.Id), output), false);
+        var text = string.Join('\n', doc.MainDocumentPart!.Document!.Body!.Descendants<DocumentFormat.OpenXml.Wordprocessing.Paragraph>().Select(p => p.InnerText));
+        Assert.Contains("Completed sales came to ₹250.00 across 3 regions.", text);
+        Assert.Contains("East", text);
+        Assert.DoesNotContain("₹40.00", text);
+    }
+
+    [Fact]
+    public async Task ALearnedWordRoutine_OnAnUnknownStatus_PublishesNothing()
+    {
+        TeachWord();
+        var inbox = Inbox();
+        File.WriteAllBytes(Path.Combine(inbox, "Sales_Dec.xlsx"),
+            LearningFiles.Sheet("Sales", ["Region", "Amount", "Status"], ["North", 1m, "Completed"], ["North", 2m, "Refunded"]));
+
+        var outcome = await Executor().RunAsync(Request(LearnedRoutine(inbox, "monthly-sales-report")), default);
+
+        Assert.Equal(RunStatus.Failed, outcome.Status);
+        Assert.Empty(outcome.Outputs);
+        Assert.Contains("Refunded", outcome.Error);
+    }
+
     private Routine LearnedRoutine(string folder, string name = "monthly-regional-sales", int version = 1) =>
         Routines.Manual(_buzzy.Id, Now, "Monthly sales") with
         {

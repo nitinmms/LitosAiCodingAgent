@@ -11,7 +11,8 @@ public sealed record InferenceLimits(
     int MaxPairSingles = 30,
     int MaxPairs = 400,
     decimal Tolerance = 0.005m,
-    int MaxOptions = 4);
+    int MaxOptions = 4,
+    int MaxFields = Plan.PlanValidator.MaxFields);
 
 /// <summary>
 /// Works out, from the actual rows, which rules turn the source into the completed example (design

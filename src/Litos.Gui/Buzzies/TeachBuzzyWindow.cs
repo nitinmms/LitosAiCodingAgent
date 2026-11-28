@@ -149,10 +149,10 @@ public sealed class TeachBuzzyWindow : Window
             Hint($"Give {_profile.Name} a file you start from and the finished file you made from it. Litos works out the rules, " +
                  "checks them against your finished file, and you test them on another file before anything is saved. " +
                  "Saved skills run with fixed rules: no model is used when they run."),
-            Label("Original file (what you start from)"),
-            FileRow(sourceText, path => { _sourcePath = path; sourceText.Text = path; payload.IsVisible = false; RefreshButtons(); }),
-            Label("Finished example (what you made from it)"),
-            FileRow(exampleText, path => { _examplePath = path; exampleText.Text = path; payload.IsVisible = false; RefreshButtons(); }),
+            Label("Original file (the Excel workbook you start from)"),
+            FileRow(sourceText, allowWord: false, path => { _sourcePath = path; sourceText.Text = path; payload.IsVisible = false; RefreshButtons(); }),
+            Label("Finished example (the Excel workbook or Word report you made from it)"),
+            FileRow(exampleText, allowWord: true, path => { _examplePath = path; exampleText.Text = path; payload.IsVisible = false; RefreshButtons(); }),
             Label("What did you do?"),
             explanation,
             Box(Stack(
@@ -166,12 +166,12 @@ public sealed class TeachBuzzyWindow : Window
             Buttons(cancel, learn));
     }
 
-    private Control FileRow(TextBlock shown, Action<string> picked)
+    private Control FileRow(TextBlock shown, bool allowWord, Action<string> picked)
     {
         var choose = new Button { Content = "Choose…" };
         choose.Click += async (_, _) =>
         {
-            if (await PickWorkbookAsync("Choose an Excel workbook") is { } path)
+            if (await PickWorkbookAsync(allowWord ? "Choose an Excel workbook or Word report" : "Choose an Excel workbook", allowWord) is { } path)
                 picked(path);
         };
         return new DockPanel
@@ -267,7 +267,8 @@ public sealed class TeachBuzzyWindow : Window
             new TextBlock { Text = flow.Draft.Objective, TextWrapping = TextWrapping.Wrap },
             Section("Inputs"),
             Hint(FileLine("Original", flow.Analysis.Source.FileName, flow.Analysis.SourceSheet.Style.SheetName, flow.Analysis.SourceSheet.Table)),
-            Hint(FileLine("Example", flow.Analysis.Example.FileName, flow.Analysis.ExampleSheet.Style.SheetName, flow.Analysis.ExampleSheet.Table)));
+            Hint(FileLine("Example", flow.Analysis.Example.FileName, flow.Analysis.ExampleSheet.Style.SheetName, flow.Analysis.ExampleSheet.Table,
+                flow.Analysis.Kind == ReportKind.Word)));
 
         if (flow.Questions.Count > 0)
         {
@@ -277,12 +278,22 @@ public sealed class TeachBuzzyWindow : Window
         }
 
         page.Children.Add(Section("Rules"));
-        foreach (var slot in flow.Candidates.Slots)
+        foreach (var slot in flow.Candidates.Slots.Where(s => s.Kind != SlotKind.Field))
             page.Children.Add(SlotPicker(flow, slot));
+
+        var fields = flow.Candidates.Slots.Where(s => s.Kind == SlotKind.Field).ToList();
+        if (fields.Count > 0)
+        {
+            // Values in the report's text: where each one comes from on the next run.
+            page.Children.Add(Section("Fields in the report's text"));
+            foreach (var slot in fields)
+                page.Children.Add(SlotPicker(flow, slot));
+        }
 
         page.Children.Add(Section("Output"));
         page.Children.Add(NameBox(flow, TeachingName.SkillName, "Skill name", Refresh, VersionHint));
-        page.Children.Add(NameBox(flow, TeachingName.OutputSheet, "Sheet name in the report", Refresh, null));
+        if (flow.Analysis.Kind == ReportKind.Excel)
+            page.Children.Add(NameBox(flow, TeachingName.OutputSheet, "Sheet name in the report", Refresh, null));
         page.Children.Add(NameBox(flow, TeachingName.FileNamePattern, "Report file name ({date}, {period} and {input} are filled in)", Refresh, null));
 
         if (flow.Draft.Assumptions.Count > 0)
@@ -453,7 +464,7 @@ public sealed class TeachBuzzyWindow : Window
 
         pick.Click += async (_, _) =>
         {
-            if (await PickWorkbookAsync("Choose a file to test on") is not { } path)
+            if (await PickWorkbookAsync("Choose a file to test on", allowWord: false) is not { } path)
                 return;
             errorText.IsVisible = false;
             pick.IsEnabled = false;
@@ -539,19 +550,23 @@ public sealed class TeachBuzzyWindow : Window
 
     // ---- Helpers ---------------------------------------------------------------------------------
 
-    private async Task<string?> PickWorkbookAsync(string title)
+    private async Task<string?> PickWorkbookAsync(string title, bool allowWord)
     {
+        var workbook = new FilePickerFileType("Excel workbook") { Patterns = ["*.xlsx"] };
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
             Title = title,
             AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("Excel workbook") { Patterns = ["*.xlsx"] }],
+            FileTypeFilter = allowWord
+                ? [new FilePickerFileType("Excel workbook or Word report") { Patterns = ["*.xlsx", "*.docx"] }, workbook,
+                   new FilePickerFileType("Word report") { Patterns = ["*.docx"] }]
+                : [workbook],
         });
         return files.Count == 0 ? null : files[0].TryGetLocalPath();
     }
 
-    private static string FileLine(string role, string fileName, string sheet, Litos.Office.Data.Table table) =>
-        $"{role}: {fileName}, sheet \"{sheet}\": {string.Join(", ", table.ColumnNames)} ({table.Rows.Count} row(s))";
+    private static string FileLine(string role, string fileName, string sheet, Litos.Office.Data.Table table, bool word = false) =>
+        $"{role}: {fileName}, {(word ? sheet : $"sheet \"{sheet}\"")}: {string.Join(", ", table.ColumnNames)} ({table.Rows.Count} row(s))";
 
     private static StackPanel Stack(params Control[] children)
     {

@@ -1,5 +1,6 @@
 using Litos.Office.Exec;
 using Litos.Office.Plan;
+using Litos.Office.Word;
 
 namespace Litos.Office.Learning;
 
@@ -25,7 +26,10 @@ public sealed record AssembledPlan(WorkflowPlan Plan, ValidationSpec Validation,
 /// </summary>
 public static class PlanAssembler
 {
-    public static AssembledPlan Build(CandidateSet set, IReadOnlyDictionary<string, string>? selection, PlanNames names)
+    /// <param name="document">For a Word report, the data table's column formats (in the
+    /// example's column order); null for an Excel report.</param>
+    public static AssembledPlan Build(CandidateSet set, IReadOnlyDictionary<string, string>? selection, PlanNames names,
+        IReadOnlyList<ColumnFormat>? document = null)
     {
         var warnings = new List<string>();
         Candidate Chosen(CandidateSlot slot)
@@ -89,20 +93,28 @@ public static class PlanAssembler
         if (set.Slots.FirstOrDefault(s => s.Kind == SlotKind.Sort) is { } sortSlot && ((SortChoice)Chosen(sortSlot).Choice).Sort is { } sort)
             steps.Add(sort);
 
-        steps.Add(new WriteWorkbookStep(
-            PlanValidator.TemplateFileName,
-            names.OutputSheet,
-            columns,
-            set.ExampleHasTotal,
-            set.ExampleHasTotal ? names.GrandTotalLabel ?? set.TotalLabel ?? "Grand Total" : null));
+        var label = set.ExampleHasTotal ? names.GrandTotalLabel ?? set.TotalLabel ?? "Grand Total" : null;
+        if (document is null)
+            steps.Add(new WriteWorkbookStep(PlanValidator.TemplateFileName, names.OutputSheet, columns, set.ExampleHasTotal, label));
+        else
+        {
+            // Each column is written the way the example wrote it; each field as the chosen option.
+            var formatted = columns.Select((c, i) => i < document.Count ? c with { Number = document[i].Number, Date = document[i].Date } : c).ToList();
+            var fields = set.Slots.Where(s => s.Kind == SlotKind.Field)
+                .Select(slot => (Slot: slot, Choice: (FieldChoice)Chosen(slot).Choice))
+                .Select(f => new DocumentField(f.Slot.Key, f.Choice.Source, f.Choice.Number, f.Choice.Date))
+                .ToList();
+            steps.Add(new WriteDocumentStep(PlanValidator.DocumentTemplateFileName, formatted, set.ExampleHasTotal, fields, label));
+        }
 
+        var format = document is null ? "xlsx" : "docx";
         var plan = new WorkflowPlan(
             WorkflowPlan.CurrentSchemaVersion,
             names.SkillId,
             1,
             [new PlanInput("input", "xlsx", names.InputSheet, required.Distinct(StringComparer.Ordinal).ToList())],
             steps,
-            new PlanOutput("xlsx", names.FileNamePattern, false),
+            new PlanOutput(format, names.FileNamePattern, false),
             PlanPolicies.Strict);
 
         return new AssembledPlan(plan, ValidationRunner.DefaultFor(plan), PlanValidator.Validate(plan), warnings);

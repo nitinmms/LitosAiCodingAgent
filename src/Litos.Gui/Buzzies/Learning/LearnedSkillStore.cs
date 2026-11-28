@@ -32,7 +32,7 @@ public sealed record LearnedManifest(
     DateTimeOffset CreatedAt,
     LearnedFileFacts Input,
     LearnedFileFacts Example,
-    TemplateLayout TemplateLayout,
+    TemplateLayout? TemplateLayout,
     string TemplateSha256,
     string PlanSha256,
     string ValidationSha256,
@@ -41,11 +41,19 @@ public sealed record LearnedManifest(
     bool DataSharedWithModel)
 {
     public const string ExcelKind = "office-excel";
+    public const string WordKind = "office-word";
     public const string ApprovedState = "Approved";
+
+    /// <summary>What a plan's report is: a workbook or a Word document.</summary>
+    public static string KindOf(WorkflowPlan plan) => plan.Steps.LastOrDefault() is WriteDocumentStep ? WordKind : ExcelKind;
+
+    /// <summary>The stored template's file name for a kind, never taken from a file on disk.</summary>
+    public static string TemplateFileOf(string kind) => kind == WordKind ? PlanValidator.DocumentTemplateFileName : PlanValidator.TemplateFileName;
 }
 
 /// <summary>A learned skill version ready to run.</summary>
-public sealed record LearnedSkill(string Name, int Version, WorkflowPlan Plan, ValidationSpec Validation, byte[] Template, TemplateLayout Layout, LearnedManifest Manifest);
+/// <summary>A learned skill version ready to run. <paramref name="Layout"/> is set for an Excel report only.</summary>
+public sealed record LearnedSkill(string Name, int Version, WorkflowPlan Plan, ValidationSpec Validation, byte[] Template, TemplateLayout? Layout, LearnedManifest Manifest);
 
 /// <summary>The result of loading: a skill, or why it can't be run. Both null means the version
 /// exists but isn't a learned skill (an ordinary "Remember this workflow" skill).</summary>
@@ -63,7 +71,7 @@ public sealed record LearnedSkillDraft(
     WorkflowPlan Plan,
     ValidationSpec Validation,
     byte[] Template,
-    TemplateLayout Layout,
+    TemplateLayout? Layout,
     LearnedFileFacts Input,
     LearnedFileFacts Example,
     string Model,
@@ -73,7 +81,7 @@ public sealed record LearnedSkillDraft(
     string TestSummary);
 
 /// <summary>
-/// Storage for learned Excel skills (design §3 LearnedSkillStore). A learned skill is an ordinary
+/// Storage for learned skills, Excel or Word reports (design §3 LearnedSkillStore). A learned skill is an ordinary
 /// versioned workflow skill — SKILL.md and versions/vN.md, written by <see cref="WorkflowStore"/>,
 /// so routine pinning and the skill catalogue work unchanged — plus a sidecar folder versions/vN/
 /// with what a run executes. The sidecar is written first, under the version number WorkflowStore
@@ -111,9 +119,13 @@ public sealed class LearnedSkillStore(BuzzyStore store)
         if (issues.Count > 0)
             throw new InvalidOperationException($"The plan isn't valid: {issues[0]}");
 
+        var kind = LearnedManifest.KindOf(plan);
+        if (kind == LearnedManifest.ExcelKind && draft.Layout is null)
+            throw new InvalidOperationException("An Excel report needs its template's layout.");
+
         var planJson = PlanJson.Serialize(plan);
         var validationJson = PlanJson.Serialize(draft.Validation);
-        var manifest = new LearnedManifest(1, draft.Name, next, LearnedManifest.ExcelKind, now,
+        var manifest = new LearnedManifest(1, draft.Name, next, kind, now,
             draft.Input, draft.Example, draft.Layout, Hash(draft.Template), Hash(Utf8NoBom.GetBytes(planJson)), Hash(Utf8NoBom.GetBytes(validationJson)),
             new LearnedApproval(LearnedManifest.ApprovedState, true, draft.TestedAt, draft.TestInputSha256, draft.TestSummary, now),
             draft.Model, true);
@@ -125,7 +137,7 @@ public sealed class LearnedSkillStore(BuzzyStore store)
         {
             File.WriteAllText(Path.Combine(staging, PlanFile), planJson, Utf8NoBom);
             File.WriteAllText(Path.Combine(staging, ValidationFile), validationJson, Utf8NoBom);
-            File.WriteAllBytes(Path.Combine(staging, PlanValidator.TemplateFileName), draft.Template);
+            File.WriteAllBytes(Path.Combine(staging, LearnedManifest.TemplateFileOf(kind)), draft.Template);
             File.WriteAllText(Path.Combine(staging, ManifestFile), JsonSerializer.Serialize(manifest, ManifestJson), Utf8NoBom);
             File.WriteAllText(Path.Combine(staging, SharedFile), draft.SharedPayload, Utf8NoBom);
             if (Directory.Exists(sidecar))
@@ -174,13 +186,17 @@ public sealed class LearnedSkillStore(BuzzyStore store)
         try
         {
             var manifestPath = Path.Combine(folder, ManifestFile);
-            var templatePath = Path.Combine(folder, PlanValidator.TemplateFileName);
-            if (!File.Exists(manifestPath) || !File.Exists(templatePath) || !File.Exists(Path.Combine(folder, ValidationFile)))
+            if (!File.Exists(manifestPath) || !File.Exists(Path.Combine(folder, ValidationFile)))
                 return new LearnedSkillLoad(null, Refuse("some of its files are missing."));
 
             var manifest = JsonSerializer.Deserialize<LearnedManifest>(File.ReadAllText(manifestPath), ManifestJson);
-            if (manifest is null || manifest.Skill != name || manifest.Version != version || manifest.Kind != LearnedManifest.ExcelKind)
+            if (manifest is null || manifest.Skill != name || manifest.Version != version
+                || manifest.Kind is not (LearnedManifest.ExcelKind or LearnedManifest.WordKind)
+                || (manifest.Kind == LearnedManifest.ExcelKind && manifest.TemplateLayout is null))
                 return new LearnedSkillLoad(null, Refuse("its manifest doesn't describe this version."));
+            var templatePath = Path.Combine(folder, LearnedManifest.TemplateFileOf(manifest.Kind));
+            if (!File.Exists(templatePath))
+                return new LearnedSkillLoad(null, Refuse("some of its files are missing."));
             if (manifest.Approval?.State != LearnedManifest.ApprovedState)
                 return new LearnedSkillLoad(null, Refuse("it was never approved."));
 
@@ -197,6 +213,8 @@ public sealed class LearnedSkillStore(BuzzyStore store)
             var issues = PlanValidator.Validate(plan!);
             if (issues.Count > 0 || plan!.SkillId != name || plan.Version != version)
                 return new LearnedSkillLoad(null, Refuse(issues.Count > 0 ? $"its plan isn't valid ({issues[0]})." : "its plan names a different skill."));
+            if (LearnedManifest.KindOf(plan) != manifest.Kind)
+                return new LearnedSkillLoad(null, Refuse("its plan writes a different kind of report than its manifest says."));
 
             return new LearnedSkillLoad(new LearnedSkill(name, version, plan, validation!, template, manifest.TemplateLayout, manifest), null);
         }
@@ -310,7 +328,27 @@ public static class SkillMarkdown
         DerivedColumnStep d => $"Work out {Q(d.Name)} ({d.Expr.Fn.ToString().ToLowerInvariant()}).",
         WriteWorkbookStep w => $"Write {List(w.Columns.Select(c => c.As))} to the sheet {Q(w.Sheet)}"
             + (w.IncludeGrandTotal ? $" with a {Q(w.GrandTotalLabel ?? "Grand Total")} row." : "."),
+        WriteDocumentStep d => $"Write the Word report: one row of its table per result row ({List(d.Columns.Select(c => c.As))})"
+            + (d.IncludeGrandTotal ? $" and a {Q(d.GrandTotalLabel ?? "Grand Total")} row" : "")
+            + (d.Fields.Count == 0 ? "." : "; in its text, " + string.Join("; ", d.Fields.Select(f => $"{f.Id} is {Field(f.Source)}")) + "."),
         _ => "Unknown step.",
+    };
+
+    /// <summary>Where a field's value comes from, with every name from the files quoted.</summary>
+    private static string Field(ScalarSource source) => source.Kind switch
+    {
+        ScalarKind.GrandTotal => $"the total of {Q(source.Column)}",
+        ScalarKind.OutputRowCount => "the number of rows in the report",
+        ScalarKind.IncludedRows => "the number of rows kept",
+        ScalarKind.ExcludedRows => "the number of rows left out",
+        ScalarKind.SourceRows => "the number of rows in the original file",
+        ScalarKind.ColumnMax => $"the largest {Q(source.Column)}",
+        ScalarKind.ColumnMin => $"the smallest {Q(source.Column)}",
+        ScalarKind.RunDate => "the day the report is made",
+        ScalarKind.RunMonth => "the month the report is made",
+        ScalarKind.PreviousMonth => "the month before the report is made",
+        ScalarKind.Fixed => $"always {Q(source.Text)}",
+        _ => "unknown",
     };
 
     private static string Aggregate(AggregateSpec a) => a.Function switch

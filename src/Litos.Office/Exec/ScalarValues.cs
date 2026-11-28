@@ -47,6 +47,8 @@ public static class ScalarValues
                 return CellValue.OfDate(new DateTime(today.Year, today.Month, 1));
             case ScalarKind.PreviousMonth:
                 return CellValue.OfDate(new DateTime(today.Year, today.Month, 1).AddMonths(-1));
+            case ScalarKind.Fixed:
+                return string.IsNullOrEmpty(source.Text) ? CellValue.Empty : CellValue.OfText(source.Text);
             default:
                 return CellValue.Empty;
         }

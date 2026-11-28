@@ -54,7 +54,7 @@ public static class WordReportCheck
         if (table is null)
             return Fail(ValidationRunner.Roundtrip, "The saved report has no data table.");
 
-        var rows = table.Elements<TableRow>().Select(r => r.Elements<TableCell>().Select(WordText.TextOf).ToList()).ToList();
+        var rows = table.Elements<TableRow>().Select((r, i) => r.Elements<TableCell>().Select(c => i == 0 ? WordReader.HeadingOf(c) : WordText.TextOf(c)).ToList()).ToList();
         var expected = new List<List<string>> { step.Columns.Select(c => c.As).ToList() };
         expected.AddRange(result.Output.Rows.Select(r => Texts(r, step)));
         if (result.GrandTotal is { } total)

@@ -6,13 +6,22 @@ using Litos.Office;
 using Litos.Office.Data;
 using Litos.Office.Excel;
 using Litos.Office.Learning;
+using Litos.Office.Word;
 
 namespace Litos.Gui.Buzzies.Learning;
+
+public enum ReportKind { Excel, Word }
+
+/// <summary>A Word example: the report as read, its data table (null when none could be chosen),
+/// and the fields found in its text.</summary>
+public sealed record WordExample(LoadedReport Report, ReportTable? Table, WordFields Fields);
 
 /// <summary>
 /// Everything learned from the two files before any model is involved. <see cref="Prompt"/>'s
 /// shared payload is shown to the user before they agree to send it; when <see cref="CanLearn"/> is
-/// false (a blocker), nothing is sent at all.
+/// false (a blocker), nothing is sent at all. For a Word example, <see cref="ExampleSheet"/> stands
+/// for its data table (so summaries and file facts read the same), <see cref="Word"/> has the rest,
+/// and there is no <see cref="Layout"/>: the template describes itself.
 /// </summary>
 public sealed record LearningAnalysis(
     LoadedInput Source,
@@ -24,9 +33,12 @@ public sealed record LearningAnalysis(
     CandidateSet Candidates,
     LearningPrompt.Built Prompt,
     byte[] Template,
-    TemplateLayout Layout)
+    TemplateLayout? Layout,
+    WordExample? Word = null)
 {
     public bool CanLearn => Candidates.CanLearn;
+
+    public ReportKind Kind => Word is null ? ReportKind.Excel : ReportKind.Word;
 
     public IReadOnlyList<Finding> Findings => [.. SourceSheet.Findings, .. ExampleSheet.Findings];
 }
@@ -47,6 +59,8 @@ public static class SkillLearner
             throw new OfficeFileException("same_file", "The original and the completed example are the same file. Pick the finished version as the example.");
 
         var sourceSheet = ExcelReader.Read(source.Bytes, source.FileName, null, limits, ct);
+        if (IsWord(example.FileName))
+            return AnalyzeWord(source, example, sourceSheet, explanation, limits, ct);
         var exampleSheet = ExcelReader.Read(example.Bytes, example.FileName, null, limits, ct);
         var (exampleData, exampleTotal) = ExampleTable.Split(exampleSheet.Table, exampleSheet.Style.HasTotalRow);
 
@@ -61,6 +75,48 @@ public static class SkillLearner
 
         return new LearningAnalysis(source, example, sourceSheet, exampleSheet, exampleData, exampleTotal, candidates, prompt, template, layout);
     }
+
+    public static bool IsWord(string fileName) => string.Equals(Path.GetExtension(fileName), ".docx", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>A Word example (Word design §4): its data table plays the completed sheet's part in
+    /// the same inference, the values in its text become field decisions, and the template is cut
+    /// from it straight away, with a placeholder for every field.</summary>
+    private static LearningAnalysis AnalyzeWord(LoadedInput source, LoadedInput example, LoadedSheet sourceSheet, string? explanation,
+        OfficeLimits? limits, CancellationToken ct)
+    {
+        var report = WordReader.Read(example.Bytes, example.FileName, limits, ct);
+        var (table, blocker) = WordReader.ChooseDataTable(report, sourceSheet.Table.ColumnNames);
+        var tableSheet = TableSheet(table, report, example);
+        if (table is null)
+        {
+            var blocked = CandidateSet.Blocked([], blocker!);
+            var prompt = LearningPrompt.Build(explanation, Summarize(sourceSheet), Summarize(tableSheet), blocked);
+            return new LearningAnalysis(source, example, sourceSheet, tableSheet, tableSheet.Table, null, blocked, prompt, [], null,
+                new WordExample(report, null, WordFields.None));
+        }
+
+        var (data, total) = ExampleTable.Split(table.Table, table.HasTotalRow);
+        ct.ThrowIfCancellationRequested();
+        var candidates = CandidateInference.Infer(sourceSheet.Table, data, total);
+        var fields = FieldInference.Infer(candidates, report, table, sourceSheet.Table);
+        candidates = candidates with { Slots = [.. candidates.Slots, .. fields.Slots], Notes = [.. candidates.Notes, .. fields.Notes] };
+        var built = LearningPrompt.Build(explanation, Summarize(sourceSheet), Summarize(tableSheet), candidates);
+        var template = candidates.CanLearn ? WordTemplateExtractor.Extract(example.Bytes, table, [.. fields.Found.Select(f => f.Span)]) : [];
+
+        return new LearningAnalysis(source, example, sourceSheet, tableSheet, data, total, candidates, built, template, null,
+            new WordExample(report, table, fields));
+    }
+
+    /// <summary>The Word data table as a sheet, for the summary and the file facts.</summary>
+    private static LoadedSheet TableSheet(ReportTable? table, LoadedReport report, LoadedInput example)
+    {
+        var name = table is null ? "no table" : $"table {table.Index + 1}";
+        var data = table?.Table ?? new Table([], []);
+        var style = new SheetStyle(name, 1, 1, [], [], null, [], 0, false, table?.HasTotalRow ?? false);
+        return new LoadedSheet(data, style, report.Findings, example.Sha256);
+    }
+
+    private static SheetSummary Summarize(LoadedSheet sheet) => ExcelInspector.Summarize(sheet.Table, sheet.Style);
 
     /// <summary>Asks the model for the draft (names, wording, choices, questions). Never throws for
     /// a model failure: a provider error or an unusable reply gives Litos's own draft with a note.
@@ -93,10 +149,13 @@ public static class SkillLearner
     /// <summary>Builds the plan from the current choices and replays it on the original file.</summary>
     public static (AssembledPlan Plan, ReplayResult Replay) Assemble(LearningAnalysis analysis, IReadOnlyDictionary<string, string> selection, PlanNames names)
     {
-        var assembled = PlanAssembler.Build(analysis.Candidates, selection, names);
-        var replay = assembled.Ok
-            ? ReplayVerifier.Verify(assembled.Plan, analysis.SourceSheet.Table, analysis.ExampleData, analysis.ExampleTotal)
-            : new ReplayResult(false, assembled.Issues.Select(i => i.ToString()).ToList(), false);
+        var assembled = PlanAssembler.Build(analysis.Candidates, selection, names, analysis.Word?.Table?.Formats);
+        if (!assembled.Ok)
+            return (assembled, new ReplayResult(false, assembled.Issues.Select(i => i.ToString()).ToList(), false));
+
+        var replay = ReplayVerifier.Verify(assembled.Plan, analysis.SourceSheet.Table, analysis.ExampleData, analysis.ExampleTotal);
+        if (analysis.Word is { } word && FieldInference.Replay(assembled.Plan, analysis.SourceSheet.Table, word.Fields.Found) is { Count: > 0 } fields)
+            replay = new ReplayResult(false, [.. replay.Differences, .. fields], false);
         return (assembled, replay);
     }
 
@@ -106,7 +165,7 @@ public static class SkillLearner
         new(draft.SkillName,
             analysis.SourceSheet.Style.SheetName,
             analysis.ExampleSheet.Style.SheetName,
-            $"{Sanitize(draft.Title)} {{date}}.xlsx");
+            $"{Sanitize(draft.Title)} {{date}}{(analysis.Kind == ReportKind.Word ? ".docx" : ".xlsx")}");
 
     private static string Sanitize(string title)
     {

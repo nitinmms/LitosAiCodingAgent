@@ -6,7 +6,8 @@ namespace Litos.Office.Learning;
 /// the example is some of the source's rows, with some of its columns.</summary>
 public enum LearningMode { Aggregate, RowSubset }
 
-public enum SlotKind { Filter, Aggregate, Sort }
+/// <summary>Field: where a value in a Word report's text comes from (Word design §3 FieldInference).</summary>
+public enum SlotKind { Filter, Aggregate, Sort, Field }
 
 /// <summary>What choosing a candidate puts into the plan.</summary>
 public abstract record Choice;
@@ -22,6 +23,10 @@ public sealed record AggregateChoice(AggregateSpec Aggregate) : Choice;
 
 /// <summary>The report's row order; null keeps the order groups or rows first appear in.</summary>
 public sealed record SortChoice(SortStep? Sort) : Choice;
+
+/// <summary>Where a report field's value comes from, and how it is written. A fixed source keeps
+/// the example's own text.</summary>
+public sealed record FieldChoice(ScalarSource Source, Data.NumberFormat? Number = null, Data.DateFormat? Date = null) : Choice;
 
 /// <param name="Evidence">Why Litos thinks this, in words a person can check against the files
 /// ("keeps 3 of 4 rows; every row left out has Status = Cancelled").</param>

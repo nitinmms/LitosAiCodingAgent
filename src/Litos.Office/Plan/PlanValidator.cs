@@ -363,9 +363,27 @@ public static class PlanValidator
                 issue($"{fPath}.source", "Say where the field's value comes from.");
                 continue;
             }
-            if (FieldType(field.Source, write, schema, inputSchema, $"{fPath}.source", issue) is { } type)
+            if (field.Source.Kind == ScalarKind.Fixed)
+                CheckFixed(field, fPath, issue);
+            else if (field.Source.Text is not null)
+                issue($"{fPath}.source.text", "Only a fixed value has text.");
+            else if (FieldType(field.Source, write, schema, inputSchema, $"{fPath}.source", issue) is { } type)
                 CheckFormat(field.Number, field.Date, type, fPath, required: true, issue);
         }
+    }
+
+    /// <summary>A fixed value is plain text from the example: bounded, on one line, with no
+    /// placeholder braces and no format.</summary>
+    private static void CheckFixed(DocumentField field, string path, Action<string, string> issue)
+    {
+        var text = field.Source.Text;
+        if (field.Source.Column is not null)
+            issue($"{path}.source.column", "A fixed value doesn't take a column.");
+        if (field.Number is not null || field.Date is not null)
+            issue(path, "A fixed value is written as it is, without a format.");
+        if (text is null || text.Length is 0 or > MaxValueChars || text.Any(char.IsControl)
+            || text.Contains("{{", StringComparison.Ordinal) || text.Contains("}}", StringComparison.Ordinal))
+            issue($"{path}.source.text", $"A fixed value is 1–{MaxValueChars} characters on one line, without {{{{ or }}}}.");
     }
 
     /// <summary>What a field's value is (a number or a date), or null after reporting why it can't
