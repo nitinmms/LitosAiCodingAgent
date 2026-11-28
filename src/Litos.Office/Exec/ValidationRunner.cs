@@ -250,7 +250,7 @@ public static class ValidationRunner
     private static IEnumerable<ValidationItem> CheckSums(WorkflowPlan plan, Table source, ExecResult result)
     {
         var group = plan.Steps.OfType<GroupAggregateStep>().FirstOrDefault();
-        var write = plan.Steps.OfType<WriteWorkbookStep>().Single();
+        var write = plan.Steps.OfType<WriteStep>().Single();
         var included = IncludedRows(plan, source);
         var checkedAny = false;
 
@@ -316,7 +316,7 @@ public static class ValidationRunner
     private static ValidationItem CheckDuplicates(WorkflowPlan plan, ExecResult result)
     {
         var group = plan.Steps.OfType<GroupAggregateStep>().FirstOrDefault();
-        var write = plan.Steps.OfType<WriteWorkbookStep>().Single();
+        var write = plan.Steps.OfType<WriteStep>().Single();
         if (group is null)
             return Pass(NoDuplicateGroups, "No grouping.");
         var keyIndexes = group.GroupBy.Select(k => write.Columns.ToList().FindIndex(c => c.From == k)).Where(i => i >= 0).ToArray();

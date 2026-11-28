@@ -208,6 +208,8 @@ public class OutputPublisherTests : IDisposable
         Assert.Equal("Report_1__.xlsx", OutputPublisher.NameFor("Report<1>|.xlsx", now, "x.xlsx"));
         Assert.Equal("report.xlsx", OutputPublisher.NameFor("....xlsx", now, "x.xlsx"));
         Assert.EndsWith(".xlsx", OutputPublisher.NameFor("Report.csv", now, "x.xlsx"));
+        Assert.Equal("Report.docx", OutputPublisher.NameFor("Report.xlsx", now, "x.xlsx", ".docx"));
+        Assert.Equal("a_b.docx", OutputPublisher.NameFor("a?b.docx", now, "x.xlsx", ".docx"));
     }
 
     [Fact]

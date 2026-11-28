@@ -30,6 +30,8 @@ public static class PlanValidator
     public const int MaxValueChars = 200;
     public const int MaxNameChars = 64;
     public const string TemplateFileName = "report-template.xlsx";
+    public const string DocumentTemplateFileName = "report-template.docx";
+    public const int MaxFields = 40;
     private static readonly string[] AllowedTokens = ["{date}", "{period}", "{input}"];
 
     public static IReadOnlyList<PlanIssue> Validate(WorkflowPlan plan, SchemaContext? context = null)
@@ -91,6 +93,9 @@ public static class PlanValidator
                 Issue("inputs[0].sheet", $"The input sheet is \"{context.SheetName}\", not \"{input.Sheet}\".");
         }
 
+        // What the input has, before any step changes it: where a field's min/max column must be.
+        var inputSchema = new Dictionary<string, ColumnType?>(schema, StringComparer.Ordinal);
+
         // ---- steps ----
         if (plan.Steps is not { Count: > 0 })
         {
@@ -106,8 +111,8 @@ public static class PlanValidator
                 var path = $"steps[{i}]";
                 var step = plan.Steps[i];
                 var isLast = i == plan.Steps.Count - 1;
-                if (step is WriteWorkbookStep != isLast)
-                    Issue(path, isLast ? "The last step must write the workbook." : "Only the last step may write the workbook.");
+                if (step is WriteStep != isLast)
+                    Issue(path, isLast ? "The last step must write the report." : "Only the last step may write the report.");
 
                 switch (step)
                 {
@@ -129,6 +134,9 @@ public static class PlanValidator
                     case WriteWorkbookStep write:
                         CheckWrite(write, path, schema, Issue);
                         break;
+                    case WriteDocumentStep document:
+                        CheckDocument(document, path, schema, inputSchema, Issue);
+                        break;
                     default:
                         Issue(path, "Unknown step.");
                         break;
@@ -141,11 +149,13 @@ public static class PlanValidator
             Issue("output", "The output is missing.");
         else
         {
-            if (plan.Output.Format != "xlsx")
-                Issue("output.format", "Only xlsx output is supported.");
+            // The output format follows from how the report is written, never the other way round.
+            var format = plan.Steps?.LastOrDefault() is WriteDocumentStep ? "docx" : "xlsx";
+            if (plan.Output.Format != format)
+                Issue("output.format", $"This report is written as {format}, so the output format must be \"{format}\".");
             if (plan.Output.Overwrite)
                 Issue("output.overwrite", "Overwriting existing files is not allowed.");
-            CheckFileNamePattern(plan.Output.FileNamePattern, Issue);
+            CheckFileNamePattern(plan.Output.FileNamePattern, format, Issue);
         }
 
         if (plan.Policies is null)
@@ -311,6 +321,144 @@ public static class PlanValidator
             issue($"{path}.template", $"The template must be the skill's own \"{TemplateFileName}\".");
         if (!IsValidSheetName(write.Sheet))
             issue($"{path}.sheet", "That isn't a valid Excel sheet name.");
+        if (write.Columns?.Any(c => c.Number is not null || c.Date is not null) == true)
+            issue($"{path}.columns", "A workbook report keeps the template's cell formats; columns don't take a number or date format.");
+        CheckColumns(write, path, schema, issue);
+    }
+
+    /// <summary>The Word report: the same column rules as a workbook, a format for each column
+    /// that fits its values, and fields that each name a value Litos can compute.</summary>
+    private static void CheckDocument(WriteDocumentStep write, string path, Dictionary<string, ColumnType?> schema,
+        Dictionary<string, ColumnType?> inputSchema, Action<string, string> issue)
+    {
+        if (write.Template != DocumentTemplateFileName)
+            issue($"{path}.template", $"The template must be the skill's own \"{DocumentTemplateFileName}\".");
+        CheckColumns(write, path, schema, issue);
+        for (var c = 0; c < (write.Columns?.Count ?? 0); c++)
+        {
+            var map = write.Columns![c];
+            var type = map.From is not null && schema.TryGetValue(map.From, out var t) ? t : null;
+            CheckFormat(map.Number, map.Date, type, $"{path}.columns[{c}]", required: false, issue);
+        }
+
+        if (write.Fields is null)
+        {
+            issue($"{path}.fields", "List the report's fields (the list may be empty).");
+            return;
+        }
+        if (write.Fields.Count > MaxFields)
+            issue($"{path}.fields", $"At most {MaxFields} fields.");
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        for (var f = 0; f < write.Fields.Count; f++)
+        {
+            var field = write.Fields[f];
+            var fPath = $"{path}.fields[{f}]";
+            if (field.Id is null || !IsFieldId(field.Id))
+                issue($"{fPath}.id", "A field id is \"f\" and a number, such as \"f1\".");
+            else if (!ids.Add(field.Id))
+                issue($"{fPath}.id", $"Two fields are \"{field.Id}\".");
+
+            if (field.Source is null)
+            {
+                issue($"{fPath}.source", "Say where the field's value comes from.");
+                continue;
+            }
+            if (FieldType(field.Source, write, schema, inputSchema, $"{fPath}.source", issue) is { } type)
+                CheckFormat(field.Number, field.Date, type, fPath, required: true, issue);
+        }
+    }
+
+    /// <summary>What a field's value is (a number or a date), or null after reporting why it can't
+    /// be computed. A grand total is of a report column; a min or max is of an input column.</summary>
+    private static ColumnType? FieldType(ScalarSource source, WriteDocumentStep write, Dictionary<string, ColumnType?> schema,
+        Dictionary<string, ColumnType?> inputSchema, string path, Action<string, string> issue)
+    {
+        var takesColumn = source.Kind is ScalarKind.GrandTotal or ScalarKind.ColumnMin or ScalarKind.ColumnMax;
+        if (!takesColumn && source.Column is not null)
+        {
+            issue($"{path}.column", "This kind of value doesn't take a column.");
+            return null;
+        }
+
+        switch (source.Kind)
+        {
+            case ScalarKind.GrandTotal:
+                var map = write.Columns?.FirstOrDefault(m => m.As == source.Column);
+                if (map is null)
+                {
+                    issue($"{path}.column", $"\"{source.Column}\" isn't a column of the report.");
+                    return null;
+                }
+                if (map.From is not null && schema.TryGetValue(map.From, out var total) && total is not null and not ColumnType.Number)
+                {
+                    issue($"{path}.column", $"\"{source.Column}\" isn't a number column, so it has no total.");
+                    return null;
+                }
+                return ColumnType.Number;
+            case ScalarKind.ColumnMin or ScalarKind.ColumnMax:
+                if (source.Column is null || !inputSchema.TryGetValue(source.Column, out var type))
+                {
+                    issue($"{path}.column", $"\"{source.Column}\" isn't a column of the input.");
+                    return null;
+                }
+                if (type is not null and not (ColumnType.Number or ColumnType.Date))
+                {
+                    issue($"{path}.column", $"\"{source.Column}\" isn't a number or date column.");
+                    return null;
+                }
+                // Unknown until the real file is seen: whichever format the field has decides.
+                return type ?? ColumnType.Empty;
+            case ScalarKind.RunDate or ScalarKind.RunMonth or ScalarKind.PreviousMonth:
+                return ColumnType.Date;
+            case ScalarKind.OutputRowCount or ScalarKind.IncludedRows or ScalarKind.ExcludedRows or ScalarKind.SourceRows:
+                return ColumnType.Number;
+            default:
+                issue($"{path}.kind", "Unknown kind of value.");
+                return null;
+        }
+    }
+
+    /// <summary>A number format for a number, a date format for a date; never both. A column may
+    /// have neither (its values are written as they read); a field always has one.</summary>
+    private static void CheckFormat(NumberFormat? number, DateFormat? date, ColumnType? type, string path, bool required, Action<string, string> issue)
+    {
+        if (number is not null && date is not null)
+        {
+            issue(path, "Give a number format or a date format, not both.");
+            return;
+        }
+        if (required && number is null && date is null)
+            issue(path, "Say how the value is written (a number or a date format).");
+        if (number is not null)
+        {
+            if (type is ColumnType.Date)
+                issue($"{path}.number", "This is a date, so it needs a date format.");
+            if (number.Decimals is < 0 or > NumberFormat.MaxDecimals)
+                issue($"{path}.number.decimals", $"Use 0 to {NumberFormat.MaxDecimals} decimals.");
+            if (!Enum.IsDefined(number.Grouping))
+                issue($"{path}.number.grouping", "Unknown digit grouping.");
+            if (!IsAffix(number.Prefix) || !IsAffix(number.Suffix))
+                issue($"{path}.number", $"A prefix or suffix is at most {NumberFormat.MaxAffixChars} characters, with no digits or {{ }} < > &.");
+        }
+        if (date is not null)
+        {
+            if (type is ColumnType.Number)
+                issue($"{path}.date", "This is a number, so it needs a number format.");
+            if (date.Pattern is null || !TextValues.IsKnownDatePattern(date.Pattern))
+                issue($"{path}.date.pattern", "That isn't one of the date formats Litos writes.");
+        }
+    }
+
+    private static bool IsAffix(string? affix) =>
+        affix is not null && affix.Length <= NumberFormat.MaxAffixChars
+        && !affix.Any(c => char.IsControl(c) || char.IsAsciiDigit(c) || c is '{' or '}' or '<' or '>' or '&');
+
+    /// <summary>"f1" to "f999": the placeholder name a field has in the template.</summary>
+    internal static bool IsFieldId(string id) =>
+        id.Length is >= 2 and <= 4 && id[0] == 'f' && id[1] is >= '1' and <= '9' && id[1..].All(char.IsAsciiDigit);
+
+    private static void CheckColumns(WriteStep write, string path, Dictionary<string, ColumnType?> schema, Action<string, string> issue)
+    {
         if (write.Columns is not { Count: > 0 })
             issue($"{path}.columns", "Choose at least one column for the report.");
         else
@@ -328,7 +476,7 @@ public static class PlanValidator
             issue($"{path}.grandTotalLabel", $"The total label must be at most {MaxNameChars} characters.");
     }
 
-    private static void CheckFileNamePattern(string? pattern, Action<string, string> issue)
+    private static void CheckFileNamePattern(string? pattern, string format, Action<string, string> issue)
     {
         const string path = "output.fileNamePattern";
         if (string.IsNullOrWhiteSpace(pattern))
@@ -338,8 +486,8 @@ public static class PlanValidator
         }
         if (pattern.Length > 100)
             issue(path, "At most 100 characters.");
-        if (!pattern.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase))
-            issue(path, "The file name must end in .xlsx.");
+        if (!pattern.EndsWith("." + format, StringComparison.OrdinalIgnoreCase))
+            issue(path, $"The file name must end in .{format}.");
         if (pattern.IndexOfAny(['/', '\\', ':']) >= 0 || pattern.Contains("..", StringComparison.Ordinal))
             issue(path, "The file name can't contain a folder or '..'.");
         var stripped = AllowedTokens.Aggregate(pattern, (p, t) => p.Replace(t, "", StringComparison.Ordinal));

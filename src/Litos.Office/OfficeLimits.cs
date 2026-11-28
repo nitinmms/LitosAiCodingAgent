@@ -2,7 +2,7 @@ namespace Litos.Office;
 
 /// <summary>
 /// Hard limits on what Litos will open (spec §11: limit ZIP expansion, XML size, rows, memory).
-/// Defaults suit a monthly report workbook; tests pass tiny limits to prove each one bites.
+/// Defaults suit a monthly report workbook or Word report; tests pass tiny limits to prove each one bites.
 /// </summary>
 public sealed record OfficeLimits(
     long MaxFileBytes = 25L * 1024 * 1024,
@@ -11,7 +11,9 @@ public sealed record OfficeLimits(
     int MaxCompressionRatio = 100,
     int MaxRows = 200_000,
     int MaxColumns = 100,
-    int MaxCellChars = 32_767)
+    int MaxCellChars = 32_767,
+    int MaxParagraphs = 20_000,
+    int MaxTableRows = 5_000)
 {
     public static OfficeLimits Default { get; } = new();
 }

@@ -14,8 +14,9 @@ public static class OutputPublisher
     private const int MaxAttempts = 100;
 
     /// <summary>The report's file name from the plan's pattern: {date} is yyyy-MM-dd, {period} is
-    /// yyyy-MM, {input} is the input file's name without extension. Unsafe characters become "_".</summary>
-    public static string NameFor(string pattern, DateTimeOffset now, string inputFileName)
+    /// yyyy-MM, {input} is the input file's name without extension. Unsafe characters become "_", and
+    /// the name always ends in <paramref name="extension"/>, whatever the pattern says.</summary>
+    public static string NameFor(string pattern, DateTimeOffset now, string inputFileName, string extension = ".xlsx")
     {
         var name = pattern
             .Replace("{date}", now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), StringComparison.Ordinal)
@@ -32,7 +33,7 @@ public static class OutputPublisher
             stem = "report";
         if (stem.Length > 120)
             stem = stem[..120];
-        return stem + ".xlsx";
+        return stem + extension;
     }
 
     /// <summary>Writes <paramref name="bytes"/> as <paramref name="fileName"/> in

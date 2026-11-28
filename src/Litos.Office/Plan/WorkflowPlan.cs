@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Litos.Office.Data;
 
 namespace Litos.Office.Plan;
 
@@ -31,6 +32,7 @@ public sealed record PlanInput(string Id, string Format, string? Sheet, IReadOnl
 [JsonDerivedType(typeof(SortStep), "sort")]
 [JsonDerivedType(typeof(DerivedColumnStep), "derivedColumn")]
 [JsonDerivedType(typeof(WriteWorkbookStep), "writeWorkbook")]
+[JsonDerivedType(typeof(WriteDocumentStep), "writeDocument")]
 public abstract record StepSpec;
 
 public enum FilterOperator { Equals, NotEquals, In, NotIn, Gt, Gte, Lt, Lte }
@@ -70,16 +72,70 @@ public sealed record DerivedExpr(DerivedFunction Fn, IReadOnlyList<Operand> Args
 
 public sealed record DerivedColumnStep(string Name, DerivedExpr Expr) : StepSpec;
 
-public sealed record ColumnMap(string From, string As);
+/// <summary>One report column. <paramref name="Number"/> and <paramref name="Date"/> say how a
+/// Word report writes its values (at most one is set); an Excel report keeps the cell types and the
+/// template's styles instead, so they are always null there.</summary>
+public sealed record ColumnMap(string From, string As, NumberFormat? Number = null, DateFormat? Date = null);
 
 /// <summary>The last step, always: which columns go into the report, in which order and under which
-/// headings, onto which sheet of the stored template, with or without a grand-total row.</summary>
+/// headings, with or without a grand-total row. What it is written into is the subclass's business.</summary>
+public abstract record WriteStep : StepSpec
+{
+    public abstract string Template { get; init; }
+
+    public abstract IReadOnlyList<ColumnMap> Columns { get; init; }
+
+    public abstract bool IncludeGrandTotal { get; init; }
+
+    public abstract string? GrandTotalLabel { get; init; }
+}
+
+/// <summary>Writes the report onto a sheet of the stored workbook template.</summary>
 public sealed record WriteWorkbookStep(
     string Template,
     string Sheet,
     IReadOnlyList<ColumnMap> Columns,
     bool IncludeGrandTotal,
-    string? GrandTotalLabel = null) : StepSpec;
+    string? GrandTotalLabel = null) : WriteStep;
+
+/// <summary>Writes the report into the stored Word template (Word design §3): one row of its data
+/// table per output row, the totals row when asked for, and each field's value where the example
+/// had it.</summary>
+public sealed record WriteDocumentStep(
+    string Template,
+    IReadOnlyList<ColumnMap> Columns,
+    bool IncludeGrandTotal,
+    IReadOnlyList<DocumentField> Fields,
+    string? GrandTotalLabel = null) : WriteStep;
+
+public enum ScalarKind
+{
+    /// <summary>The grand total of an output column (whether or not the table shows a totals row).</summary>
+    GrandTotal,
+    OutputRowCount,
+    IncludedRows,
+    ExcludedRows,
+    SourceRows,
+
+    /// <summary>The smallest value of a source column (a number or a date).</summary>
+    ColumnMin,
+    ColumnMax,
+
+    /// <summary>The day the report is made.</summary>
+    RunDate,
+
+    /// <summary>The month the report is made in.</summary>
+    RunMonth,
+
+    /// <summary>The month before the one the report is made in (November's report, run in early December).</summary>
+    PreviousMonth,
+}
+
+public sealed record ScalarSource(ScalarKind Kind, string? Column = null);
+
+/// <summary>A value written into the report's text where the example had one. Exactly one of
+/// <paramref name="Number"/> or <paramref name="Date"/>, to match what the source produces.</summary>
+public sealed record DocumentField(string Id, ScalarSource Source, NumberFormat? Number = null, DateFormat? Date = null);
 
 public sealed record PlanOutput(string Format, string FileNamePattern, bool Overwrite);
 

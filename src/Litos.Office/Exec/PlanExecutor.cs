@@ -43,7 +43,7 @@ public static class PlanExecutor
         var missing = plan.Inputs[0].RequiredColumns.Where(c => !names.Contains(c, StringComparer.Ordinal)).ToList();
         if (missing.Count > 0)
         {
-            var headings = plan.Steps.OfType<WriteWorkbookStep>().Single().Columns.Select(c => c.As).ToList();
+            var headings = plan.Steps.OfType<WriteStep>().Single().Columns.Select(c => c.As).ToList();
             issues.Add(new PlanIssue("inputs[0].requiredColumns",
                 $"Column {string.Join(", ", missing.Select(m => $"\"{m}\""))} is missing. The file layout changed since this skill was learned."));
             return new ExecResult(Table.From(headings, []), null,
@@ -76,7 +76,7 @@ public static class PlanExecutor
                 case SortStep sort:
                     rows = Sort(sort, names, rows);
                     break;
-                case WriteWorkbookStep:
+                case WriteStep:
                     break;
             }
         }
@@ -84,7 +84,7 @@ public static class PlanExecutor
         if (included < 0)
             included = rows.Count;
 
-        var write = plan.Steps.OfType<WriteWorkbookStep>().Single();
+        var write = plan.Steps.OfType<WriteStep>().Single();
         var indexes = write.Columns.Select(c => names.IndexOf(c.From)).ToArray();
         var outputRows = rows.Select(r => indexes.Select(i => r.Cells[i]).ToArray()).ToList();
         var output = Table.From(write.Columns.Select(c => c.As).ToList(), outputRows);

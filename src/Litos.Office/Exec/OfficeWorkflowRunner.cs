@@ -2,6 +2,7 @@ using System.Globalization;
 using Litos.Office.Data;
 using Litos.Office.Excel;
 using Litos.Office.Plan;
+using Litos.Office.Word;
 
 namespace Litos.Office.Exec;
 
@@ -9,7 +10,7 @@ public sealed record RunInputs(
     WorkflowPlan Plan,
     ValidationSpec Validation,
     byte[] TemplateBytes,
-    TemplateLayout Layout,
+    TemplateLayout? Layout,
     byte[] InputBytes,
     string InputFileName,
     string OutputDir,
@@ -32,11 +33,12 @@ public sealed record RunResult(
 }
 
 /// <summary>
-/// The one way a learned Excel skill runs (design §2): when testing it on a fresh file, for "Run
-/// again", and for a scheduled routine. Order: check the plan → gate and read the input → check the
-/// plan against the real columns → execute → check → write in memory → read it back and check again
-/// → publish. Any failure stops before publishing; the input is only ever received as bytes, so it
-/// can't be changed.
+/// The one way a learned skill runs (design §2), whether it writes an Excel or a Word report: when
+/// testing it on a fresh file, for "Run again", and for a scheduled routine. Order: check the plan →
+/// gate and read the input → check the plan against the real columns → execute → check → write in
+/// memory → read it back and check again → publish. Any failure stops before publishing; the input
+/// is only ever received as bytes, so it can't be changed. <see cref="RunInputs.Layout"/> is needed
+/// for an Excel report only.
 /// </summary>
 public static class OfficeWorkflowRunner
 {
@@ -70,7 +72,35 @@ public static class OfficeWorkflowRunner
         if (report.HasFailures)
             return new RunResult(RunState.Failed, report, null, result.Accounting, report.FirstFailure!.Message, findings);
 
-        var write = plan.Steps.OfType<WriteWorkbookStep>().Single();
+        var written = plan.Steps.OfType<WriteStep>().Single() switch
+        {
+            WriteWorkbookStep workbook => WriteWorkbook(inputs, workbook, loaded.Table, result, report, ct),
+            WriteDocumentStep document => WriteDocument(inputs, document, loaded.Table, result, report, ct),
+            _ => (null, report, "The skill's plan has no way to write the report."),
+        };
+        report = written.Report;
+        if (written.Bytes is not { } bytes)
+            return new RunResult(RunState.Failed, report, null, result.Accounting, written.Error ?? report.FirstFailure!.Message, findings);
+
+        ct.ThrowIfCancellationRequested();
+        string path;
+        try
+        {
+            path = OutputPublisher.Publish(bytes, inputs.OutputDir, OutputPublisher.NameFor(plan.Output.FileNamePattern, inputs.Now, inputs.InputFileName, "." + plan.Output.Format));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new RunResult(RunState.Failed, report, null, result.Accounting, $"The report couldn't be saved: {ex.Message}", findings);
+        }
+
+        return new RunResult(RunState.Succeeded, report, path, result.Accounting, Summarize(plan, result, path), findings);
+    }
+
+    private static (byte[]? Bytes, ValidationReport Report, string? Error) WriteWorkbook(
+        RunInputs inputs, WriteWorkbookStep write, Table source, ExecResult result, ValidationReport report, CancellationToken ct)
+    {
+        if (inputs.Layout is null)
+            return (null, report, "The skill's report template has no layout, so the report can't be written. Teach the skill again.");
         byte[] bytes;
         Table writtenBack;
         try
@@ -80,25 +110,34 @@ public static class OfficeWorkflowRunner
         }
         catch (Exception ex) when (ex is OfficeFileException or IOException or InvalidOperationException or ArgumentException)
         {
-            return new RunResult(RunState.Failed, report, null, result.Accounting, $"The report couldn't be written: {ex.Message}", findings);
+            return (null, report, $"The report couldn't be written: {ex.Message}");
         }
 
-        report = ValidationRunner.Run(plan, inputs.Validation, loaded.Table, result, writtenBack);
-        if (report.HasFailures)
-            return new RunResult(RunState.Failed, report, null, result.Accounting, report.FirstFailure!.Message, findings);
+        report = ValidationRunner.Run(inputs.Plan, inputs.Validation, source, result, writtenBack);
+        return report.HasFailures ? (null, report, null) : (bytes, report, null);
+    }
 
-        ct.ThrowIfCancellationRequested();
-        string path;
+    /// <summary>The Word report: the value checks already passed, so fill the template, then check
+    /// what was written (placeholders, exact table text, package) before it can be published.</summary>
+    private static (byte[]? Bytes, ValidationReport Report, string? Error) WriteDocument(
+        RunInputs inputs, WriteDocumentStep write, Table source, ExecResult result, ValidationReport report, CancellationToken ct)
+    {
+        IReadOnlyList<ScalarValue> scalars;
+        DocumentWrite written;
         try
         {
-            path = OutputPublisher.Publish(bytes, inputs.OutputDir, OutputPublisher.NameFor(plan.Output.FileNamePattern, inputs.Now, inputs.InputFileName));
+            scalars = ScalarValues.Compute(write, source, result, inputs.Now);
+            written = WordWriter.Write(inputs.TemplateBytes, write, result, scalars, ct);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is OfficeFileException or IOException or InvalidOperationException or ArgumentException
+                                       or DocumentFormat.OpenXml.Packaging.OpenXmlPackageException or System.Xml.XmlException)
         {
-            return new RunResult(RunState.Failed, report, null, result.Accounting, $"The report couldn't be saved: {ex.Message}", findings);
+            return (null, report, $"The report couldn't be written: {ex.Message}");
         }
 
-        return new RunResult(RunState.Succeeded, report, path, result.Accounting, Summarize(plan, result, path), findings);
+        var roundtrip = inputs.Validation.Rules.Any(r => r.Id == ValidationRunner.Roundtrip);
+        report = new ValidationReport([.. report.Items, .. WordReportCheck.Check(inputs.TemplateBytes, written, write, result, scalars, roundtrip)]);
+        return report.HasFailures ? (null, report, null) : (written.Bytes, report, null);
     }
 
     /// <summary>The input sheet the plan names; if this file doesn't have it but has exactly one
@@ -130,7 +169,7 @@ public static class OfficeWorkflowRunner
         };
         if (result.GrandTotal is { } total)
         {
-            var write = plan.Steps.OfType<WriteWorkbookStep>().Single();
+            var write = plan.Steps.OfType<WriteStep>().Single();
             for (var c = 0; c < total.Length; c++)
                 if (total[c].Kind == CellKind.Number)
                     parts.Add($"{write.Columns[c].As} {total[c].Number!.Value.ToString("#,##0.##", CultureInfo.InvariantCulture)}");

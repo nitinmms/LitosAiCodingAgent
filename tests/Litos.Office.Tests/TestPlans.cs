@@ -22,6 +22,25 @@ internal static class TestPlans
         Write(("Region", "Region"), ("Total Sales", "Total Sales")),
     ];
 
+    public static readonly Data.NumberFormat Rupees = new(2, Data.Grouping.Indian, "₹");
+
+    /// <summary>The same sales rules, written as a Word report with a total and a month field.</summary>
+    public static WorkflowPlan SalesDocument(params DocumentField[] fields) => Sales() with
+    {
+        Steps = [.. SalesSteps()[..^1], WriteDocument(fields)],
+        Output = new PlanOutput("docx", "Sales Report {date}.docx", false),
+    };
+
+    public static WriteDocumentStep WriteDocument(params DocumentField[] fields) =>
+        new(PlanValidator.DocumentTemplateFileName,
+            [new ColumnMap("Region", "Region"), new ColumnMap("Total Sales", "Total Sales", Number: Rupees)],
+            true,
+            fields.Length > 0
+                ? fields
+                : [new DocumentField("f1", new ScalarSource(ScalarKind.GrandTotal, "Total Sales"), Number: Rupees),
+                   new DocumentField("f2", new ScalarSource(ScalarKind.PreviousMonth), Date: new Data.DateFormat("MMMM yyyy"))],
+            "Total");
+
     public static WriteWorkbookStep Write(params (string From, string As)[] columns) =>
         new(PlanValidator.TemplateFileName, "Summary", columns.Select(c => new ColumnMap(c.From, c.As)).ToList(), true, "Grand Total");
 }
