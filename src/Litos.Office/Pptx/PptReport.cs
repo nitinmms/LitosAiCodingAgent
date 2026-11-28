@@ -235,8 +235,10 @@ public static class PptReportCheck
     private const int DefaultFontHundredths = 1800;
     private const long DefaultInsetX = 91440;
     private const long DefaultInsetY = 45720;
-    /// <summary>An average character is about half as wide as the font is high.</summary>
-    private const double CharWidthPerPoint = 0.5;
+    /// <summary>An average character's width as a share of the font size. Measured at 0.44 on a
+    /// PowerPoint 16 render of the live pass (Aptos, 18 pt); 0.45 keeps the estimate a little
+    /// cautious without warning about text that visibly fits.</summary>
+    private const double CharWidthPerPoint = 0.45;
     private const double LineHeightPerPoint = 1.2;
 
     public static IReadOnlyList<ValidationItem> Check(byte[] template, DocumentWrite written, WritePresentationStep step, ExecResult result,

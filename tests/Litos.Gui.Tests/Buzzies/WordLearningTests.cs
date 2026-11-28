@@ -92,7 +92,7 @@ public class WordLearningTests
         Assert.False(analysis.CanLearn);
         Assert.Contains(analysis.Candidates.Blockers, b => b.Contains("No table in Sales Report.docx"));
         Assert.Empty(analysis.Template);
-        Assert.Null(analysis.Word!.Table);
+        Assert.Null(analysis.Report!.Table);
     }
 
     [Fact]

@@ -42,13 +42,24 @@ public sealed record LearnedManifest(
 {
     public const string ExcelKind = "office-excel";
     public const string WordKind = "office-word";
+    public const string PowerPointKind = "office-powerpoint";
     public const string ApprovedState = "Approved";
 
-    /// <summary>What a plan's report is: a workbook or a Word document.</summary>
-    public static string KindOf(WorkflowPlan plan) => plan.Steps.LastOrDefault() is WriteDocumentStep ? WordKind : ExcelKind;
+    /// <summary>What a plan's report is: a workbook, a Word document or a deck.</summary>
+    public static string KindOf(WorkflowPlan plan) => plan.Steps.LastOrDefault() switch
+    {
+        WriteDocumentStep => WordKind,
+        WritePresentationStep => PowerPointKind,
+        _ => ExcelKind,
+    };
 
     /// <summary>The stored template's file name for a kind, never taken from a file on disk.</summary>
-    public static string TemplateFileOf(string kind) => kind == WordKind ? PlanValidator.DocumentTemplateFileName : PlanValidator.TemplateFileName;
+    public static string TemplateFileOf(string kind) => kind switch
+    {
+        WordKind => PlanValidator.DocumentTemplateFileName,
+        PowerPointKind => PlanValidator.PresentationTemplateFileName,
+        _ => PlanValidator.TemplateFileName,
+    };
 }
 
 /// <summary>A learned skill version ready to run.</summary>
@@ -81,7 +92,7 @@ public sealed record LearnedSkillDraft(
     string TestSummary);
 
 /// <summary>
-/// Storage for learned skills, Excel or Word reports (design §3 LearnedSkillStore). A learned skill is an ordinary
+/// Storage for learned skills: Excel, Word or PowerPoint reports (design §3 LearnedSkillStore). A learned skill is an ordinary
 /// versioned workflow skill — SKILL.md and versions/vN.md, written by <see cref="WorkflowStore"/>,
 /// so routine pinning and the skill catalogue work unchanged — plus a sidecar folder versions/vN/
 /// with what a run executes. The sidecar is written first, under the version number WorkflowStore
@@ -191,7 +202,7 @@ public sealed class LearnedSkillStore(BuzzyStore store)
 
             var manifest = JsonSerializer.Deserialize<LearnedManifest>(File.ReadAllText(manifestPath), ManifestJson);
             if (manifest is null || manifest.Skill != name || manifest.Version != version
-                || manifest.Kind is not (LearnedManifest.ExcelKind or LearnedManifest.WordKind)
+                || manifest.Kind is not (LearnedManifest.ExcelKind or LearnedManifest.WordKind or LearnedManifest.PowerPointKind)
                 || (manifest.Kind == LearnedManifest.ExcelKind && manifest.TemplateLayout is null))
                 return new LearnedSkillLoad(null, Refuse("its manifest doesn't describe this version."));
             var templatePath = Path.Combine(folder, LearnedManifest.TemplateFileOf(manifest.Kind));
@@ -328,11 +339,15 @@ public static class SkillMarkdown
         DerivedColumnStep d => $"Work out {Q(d.Name)} ({d.Expr.Fn.ToString().ToLowerInvariant()}).",
         WriteWorkbookStep w => $"Write {List(w.Columns.Select(c => c.As))} to the sheet {Q(w.Sheet)}"
             + (w.IncludeGrandTotal ? $" with a {Q(w.GrandTotalLabel ?? "Grand Total")} row." : "."),
-        WriteDocumentStep d => $"Write the Word report: one row of its table per result row ({List(d.Columns.Select(c => c.As))})"
-            + (d.IncludeGrandTotal ? $" and a {Q(d.GrandTotalLabel ?? "Grand Total")} row" : "")
-            + (d.Fields.Count == 0 ? "." : "; in its text, " + string.Join("; ", d.Fields.Select(f => $"{f.Id} is {Field(f.Source)}")) + "."),
+        WriteDocumentStep d => Filled("Write the Word report", d),
+        WritePresentationStep p => Filled("Write the PowerPoint deck", p),
         _ => "Unknown step.",
     };
+
+    private static string Filled(string what, WriteFilledStep step) =>
+        $"{what}: one row of its table per result row ({List(step.Columns.Select(c => c.As))})"
+        + (step.IncludeGrandTotal ? $" and a {Q(step.GrandTotalLabel ?? "Grand Total")} row" : "")
+        + (step.Fields.Count == 0 ? "." : "; in its text, " + string.Join("; ", step.Fields.Select(f => $"{f.Id} is {Field(f.Source)}")) + ".");
 
     /// <summary>Where a field's value comes from, with every name from the files quoted.</summary>
     private static string Field(ScalarSource source) => source.Kind switch

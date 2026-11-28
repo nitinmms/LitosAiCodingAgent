@@ -22,4 +22,9 @@
     <ProjectReference Include="..\..\src\Litos.Gui\Litos.Gui.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The deck builder the Office tests use: raw PresentationML that passes the validator. -->
+    <Compile Include="..\Litos.Office.Tests\PptxFixtures.cs" Link="Buzzies\PptxFixtures.cs" />
+  </ItemGroup>
+
 </Project>

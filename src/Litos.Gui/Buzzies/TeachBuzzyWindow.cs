@@ -152,7 +152,7 @@ public sealed class TeachBuzzyWindow : Window
                  "Saved skills run with fixed rules: no model is used when they run."),
             Label("Original file (the Excel workbook you start from)"),
             FileRow(sourceText, allowWord: false, path => { _sourcePath = path; sourceText.Text = path; payload.IsVisible = false; RefreshButtons(); }),
-            Label("Finished example (the Excel workbook or Word report you made from it)"),
+            Label("Finished example (the Excel workbook, Word report or PowerPoint deck you made from it)"),
             FileRow(exampleText, allowWord: true, path => { _examplePath = path; exampleText.Text = path; payload.IsVisible = false; RefreshButtons(); }),
             Label("What did you do?"),
             explanation,
@@ -172,7 +172,7 @@ public sealed class TeachBuzzyWindow : Window
         var choose = new Button { Content = "Choose…" };
         choose.Click += async (_, _) =>
         {
-            if (await PickWorkbookAsync(allowWord ? "Choose an Excel workbook or Word report" : "Choose an Excel workbook", allowWord) is { } path)
+            if (await PickWorkbookAsync(allowWord ? "Choose an Excel workbook, Word report or PowerPoint deck" : "Choose an Excel workbook", allowWord) is { } path)
                 picked(path);
         };
         return new DockPanel
@@ -269,7 +269,7 @@ public sealed class TeachBuzzyWindow : Window
             Section("Inputs"),
             Hint(FileLine("Original", flow.Analysis.Source.FileName, flow.Analysis.SourceSheet.Style.SheetName, flow.Analysis.SourceSheet.Table)),
             Hint(FileLine("Example", flow.Analysis.Example.FileName, flow.Analysis.ExampleSheet.Style.SheetName, flow.Analysis.ExampleSheet.Table,
-                flow.Analysis.Kind == ReportFormat.Word)));
+                flow.Analysis.Kind != ReportFormat.Excel)));
 
         if (flow.Questions.Count > 0)
         {
@@ -508,7 +508,10 @@ public sealed class TeachBuzzyWindow : Window
         _page.Content = Stack(
             Heading("Test on a fresh file"),
             Hint("Pick a file the skill hasn't seen, such as next month's. Litos runs the rules exactly as a routine will and writes " +
-                 "the report to a test folder in the workspace, not among your reports. Your file is only read, never changed."),
+                 "the report to a test folder in the workspace, not among your reports. Your file is only read, never changed." +
+                 (flow.Analysis.Kind == ReportFormat.PowerPoint
+                     ? " A deck has fixed-size slides: open it and look at every slide before you tick the box."
+                     : "")),
             pick,
             errorText,
             report,
@@ -559,8 +562,9 @@ public sealed class TeachBuzzyWindow : Window
             Title = title,
             AllowMultiple = false,
             FileTypeFilter = allowWord
-                ? [new FilePickerFileType("Excel workbook or Word report") { Patterns = ["*.xlsx", "*.docx"] }, workbook,
-                   new FilePickerFileType("Word report") { Patterns = ["*.docx"] }]
+                ? [new FilePickerFileType("Excel, Word or PowerPoint") { Patterns = ["*.xlsx", "*.docx", "*.pptx"] }, workbook,
+                   new FilePickerFileType("Word report") { Patterns = ["*.docx"] },
+                   new FilePickerFileType("PowerPoint deck") { Patterns = ["*.pptx"] }]
                 : [workbook],
         });
         return files.Count == 0 ? null : files[0].TryGetLocalPath();

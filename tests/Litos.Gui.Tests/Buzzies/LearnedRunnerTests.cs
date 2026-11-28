@@ -121,6 +121,28 @@ public sealed class LearnedRunnerTests : IDisposable
         Assert.Contains("Refunded", outcome.Error);
     }
 
+    [Fact]
+    public async Task ALearnedDeckRoutine_RunsWithNoModel_AndWritesTheDeck()
+    {
+        var flow = PowerPointLearningTests.Answered();
+        flow.Rename(TeachingName.SkillName, "monthly-review");
+        await flow.TestAsync(LearningFiles.SalesFresh(), Path.Combine(_temp.Path, "teach-out"), Now, default);
+        flow.OutputChecked = true;
+        flow.Save(new LearnedSkillStore(_store), _buzzy.Id, Now);
+        var inbox = Inbox();
+        File.WriteAllBytes(Path.Combine(inbox, "Sales_Dec.xlsx"), LearningFiles.SalesFresh().Bytes);
+
+        var outcome = await Executor(model: "").RunAsync(Request(LearnedRoutine(inbox, "monthly-review")), default);
+
+        Assert.Equal(RunStatus.Succeeded, outcome.Status);
+        Assert.Empty(_provider.Requests);
+        var output = Assert.Single(outcome.Outputs);
+        Assert.EndsWith(".pptx", output);
+        using var deck = DocumentFormat.OpenXml.Packaging.PresentationDocument.Open(Path.Combine(_store.WorkspaceOf(_buzzy.Id), output), false);
+        var text = string.Join(' ', deck.PresentationPart!.SlideParts.SelectMany(s => s.Slide!.Descendants<DocumentFormat.OpenXml.Drawing.Paragraph>()).Select(p => p.InnerText));
+        Assert.Contains("Completed sales came to ₹250.00 across 3 regions.", text);
+    }
+
     private Routine LearnedRoutine(string folder, string name = "monthly-regional-sales", int version = 1) =>
         Routines.Manual(_buzzy.Id, Now, "Monthly sales") with
         {

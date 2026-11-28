@@ -69,6 +69,14 @@ public static class PptReader
     public static IReadOnlyList<(SlidePart Slide, int Number, A.Table Table)> AllTables(PresentationPart presentation) =>
         [.. PptText.SlidesOf(presentation).SelectMany((s, i) => s.Slide is { } root ? TablesOf(root).Select(t => (s, i + 1, t)) : [])];
 
+    /// <summary>The slide (1 = first shown) that table <paramref name="tableIndex"/> is on, or 0.</summary>
+    public static int SlideNumberOf(byte[] bytes, int tableIndex)
+    {
+        using var deck = PresentationDocument.Open(new MemoryStream(bytes, writable: false), false);
+        var tables = deck.PresentationPart is { } presentation ? AllTables(presentation) : [];
+        return tableIndex >= 0 && tableIndex < tables.Count ? tables[tableIndex].Number : 0;
+    }
+
     private static int IndexOf(IReadOnlyList<A.Table> tables, A.Table table)
     {
         for (var i = 0; i < tables.Count; i++)

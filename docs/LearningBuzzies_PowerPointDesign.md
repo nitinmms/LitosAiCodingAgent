@@ -1,6 +1,6 @@
 # Learning Buzzies (PowerPoint decks): implementation design
 
-This is spec stage 6 of `ReadMeLearningBuzziesSimpleMVP.md` §7 ("PowerPoint: Monthly management review"). It builds on the Excel MVP (`LearningBuzzies_ExcelDesign.md`) and on Word reports (`LearningBuzzies_WordDesign.md`, steps W1–W7, up to f89d36b). Status: **design, awaiting approval; no PowerPoint code yet.**
+This is spec stage 6 of `ReadMeLearningBuzziesSimpleMVP.md` §7 ("PowerPoint: Monthly management review"). It builds on the Excel MVP (`LearningBuzzies_ExcelDesign.md`) and on Word reports (`LearningBuzzies_WordDesign.md`, steps W1–W7, up to f89d36b). Status: **approved 2026-11-28; P1–P5 built and tested. The wizard window itself hasn't been clicked through, and macOS is unchecked (§10).**
 
 ## 0. Decisions (user, 2026-11-28)
 
@@ -175,6 +175,34 @@ That is about 5.5 days, against the spec's 3–5. Most of the reuse comes from W
 1. `text_growth` warnings (keep `layout_fits`);
 2. SmartArt warnings (refuse SmartArt instead);
 3. tables outside the data table that hold field values (fields in text boxes only).
+
+## 9. Built differently from the design
+- **`ReportFormat`, not `ReportKind`.** The Probe projects already have a `ReportKind`. `LearningAnalysis.Word` became `Report` (a `ReportExample` with `Format`, `Document`, `Table` and `Fields`), and `SkillLearner.FormatOf` and `ExtensionOf` decide by extension in one place.
+- **`FilledReportChecks` and `DocumentWrite` moved to `Litos.Office.Reports`.** The placeholder, read-back and package-diff checks are shared by Word and PowerPoint; `WordReportCheck` is now a thin wrapper. `OpenXmlValidator` takes any `OpenXmlPackage`.
+- **`text_fits` estimates capacity instead of growth over the example.** By the time a run happens, the stored template no longer holds the example's text, so "30% longer than the example" can't be computed. Instead it warns when:
+  - a filled table cell is wider than its column, which means it wraps and the row grows taller than `layout_fits` assumed;
+  - a shape that held a field needs more lines than it has room for, and doesn't autofit.
+
+  Character width is 0.45 em, measured at 0.44 on a PowerPoint 16 render of the live pass. 0.5 warned about a cell that visibly fit.
+- **The deck fixture is raw PresentationML** (theme, master and layout written once). It passes `OpenXmlValidator`, and the Gui tests share it through a linked file.
+
+## 10. Live pass (2026-11-28)
+- **PowerPoint 16 built the example through COM:**
+  - a title slide;
+  - a KPI slide with a bold month, "Rs. 600" in a sentence, and speaker notes that mention "Rs. 400";
+  - a table slide in PowerPoint's default table style, with a bold totals row.
+- **The headless Gui teaching path learned it:**
+  - the table was named "slide 3, table 1";
+  - three field slots, all on slide 2;
+  - the notes weren't offered as fields;
+  - replay passed.
+- **The test on a fresh file** (four regions, one value of 12 lakh, one 33-character region name) passed all 13 checks: `layout_fits` passed, and `text_fits` warned about the long name.
+- **PowerPoint 16 opened the output** read-only and windowless with no repair. It had three slides and six table rows; the month was still bold, the notes were unchanged, and the total read "Rs. 12,34,777 across 4 regions".
+- **Rendered to PNG,** the slides look right, and the long name fits on one line. That measurement led to the 0.45 factor above.
+- **Not done:**
+  - clicking through `TeachBuzzyWindow` in the running Gui (the deck changes are the picker filter, the hidden sheet box and the slide-check hint);
+  - macOS;
+  - a real scheduler tick of a deck routine (`BuzzyRunExecutor` is covered with a provider that throws if called).
 
 ## 8. Not verified (check when implementing)
 - **Whether `OpenXmlValidator` (3.4.1) flags PowerPoint 16 decks** that PowerPoint itself opens. The new-errors-only rule from Word should cover it.
