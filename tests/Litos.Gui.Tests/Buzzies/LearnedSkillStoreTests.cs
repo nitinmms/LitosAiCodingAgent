@@ -146,6 +146,50 @@ public class LearnedSkillStoreTests
     }
 
     [Fact]
+    public void ListLearned_IsEmpty_ForABuzzyWithNoSkills()
+    {
+        using var temp = new TempDir();
+        var (store, id) = NewBuzzy(temp);
+
+        Assert.Empty(new LearnedSkillStore(store).ListLearned(id));
+    }
+
+    [Fact]
+    public void ListLearned_SkipsOrdinaryWorkflows_AndNamesTheNewestLearnedVersion()
+    {
+        using var temp = new TempDir();
+        var (store, id) = NewBuzzy(temp);
+        var learned = new LearnedSkillStore(store);
+        var workflows = new WorkflowStore(store);
+        workflows.Save(id, "weekly-report", "d", "## Steps\n1. x", Now);
+        learned.Save(id, Draft(), Now);
+        learned.Save(id, Draft(), Now);
+        // A later ordinary save of the same name doesn't hide the learned version beneath it.
+        learned.Save(id, Draft("quarterly-sales"), Now);
+        workflows.Save(id, "quarterly-sales", "d", "## Steps\n1. x", Now);
+
+        var list = learned.ListLearned(id);
+
+        Assert.Equal(["monthly-regional-sales", "quarterly-sales"], list.Select(s => s.Name));
+        Assert.Equal(2, list[0].LatestVersion);
+        Assert.Equal(1, list[1].LatestVersion);
+        Assert.Equal("Totals completed sales by region.", list[0].Description);
+    }
+
+    [Fact]
+    public void ListLearned_DropsAForgottenSkill()
+    {
+        using var temp = new TempDir();
+        var (store, id) = NewBuzzy(temp);
+        var learned = new LearnedSkillStore(store);
+        learned.Save(id, Draft(), Now);
+
+        learned.Delete(id, "monthly-regional-sales");
+
+        Assert.Empty(learned.ListLearned(id));
+    }
+
+    [Fact]
     public void AnOrdinaryWorkflowSkill_IsNotLearned()
     {
         using var temp = new TempDir();

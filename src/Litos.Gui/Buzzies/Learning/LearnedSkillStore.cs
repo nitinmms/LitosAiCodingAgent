@@ -215,6 +215,15 @@ public sealed class LearnedSkillStore(BuzzyStore store)
         return null;
     }
 
+    /// <summary>Every skill of this Buzzy that has a learned version, at its newest learned version
+    /// (which can be older than the skill's newest version when it was later saved some other way).
+    /// Unverified: <see cref="Load"/> still refuses a tampered one when it is run.</summary>
+    public IReadOnlyList<WorkflowSummary> ListLearned(string buzzyId) =>
+        [.. _workflows.List(buzzyId)
+            .Select(w => (Summary: w, Learned: LatestLearnedVersion(buzzyId, w.Name)))
+            .Where(w => w.Learned is not null)
+            .Select(w => w.Summary with { LatestVersion = w.Learned!.Value })];
+
     /// <summary>"Forget this skill": the whole skill folder, every version, its template and its
     /// record of what was shared (spec §11 delete learning data).</summary>
     public void Delete(string buzzyId, string name)

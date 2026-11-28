@@ -212,13 +212,15 @@ public sealed partial class MainWindow
             return item;
         }
 
-        return new ContextMenu
+        var learned = new MenuItem { Header = "Learned skills" };
+        var menu = new ContextMenu
         {
             Items =
             {
                 Item("Folders and model…", () => _ = EditBuzzyAccessAsync(profile)),
                 Item("Soul, memory and skills…", () => _ = EditBuzzyContentsAsync(profile)),
                 Item("Teach Buzzy…", () => _ = TeachBuzzyAsync(profile)),
+                learned,
                 new Separator(),
                 Item("Open soul file", () => TryLaunch(Buzzies.SoulPathOf(profile.Id))),
                 Item("Open memory file", () => TryLaunch(Buzzies.MemoryPathOf(profile.Id))),
@@ -233,6 +235,10 @@ public sealed partial class MainWindow
                 Item("Delete…", () => _ = DeleteBuzzyAsync(profile)),
             },
         };
+        // The menu outlives a teaching session, so list the learned skills each time it opens.
+        menu.Opening += (_, _) => FillLearnedSkillsMenu(learned, profile);
+        FillLearnedSkillsMenu(learned, profile);
+        return menu;
     }
 
     private void HighlightSidebarSelection()

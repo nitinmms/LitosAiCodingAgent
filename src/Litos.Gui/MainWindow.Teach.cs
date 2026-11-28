@@ -1,3 +1,4 @@
+using Avalonia.Controls;
 using Avalonia.Platform.Storage;
 using Litos.Gui.Buzzies;
 using Litos.Gui.Buzzies.Learning;
@@ -34,7 +35,7 @@ public sealed partial class MainWindow
         switch (outcome.Next)
         {
             case TeachNext.RunAgain:
-                await RunLearnedAgainAsync(profile, saved);
+                await RunLearnedAgainAsync(profile, saved.Name, saved.Version);
                 break;
             case TeachNext.Schedule:
                 await RepeatAsync(profile, "", saved);
@@ -46,18 +47,18 @@ public sealed partial class MainWindow
     /// folder grant is needed). The report goes to the workspace's reports folder, like a routine's,
     /// and the file is marked processed for this skill's folder routines so a scheduled run doesn't
     /// make the same report again.</summary>
-    private async Task RunLearnedAgainAsync(BuzzyProfile profile, WorkflowVersion saved)
+    private async Task RunLearnedAgainAsync(BuzzyProfile profile, string name, int version)
     {
-        var learned = new LearnedSkillStore(Buzzies).Load(profile.Id, saved.Name, saved.Version);
+        var learned = new LearnedSkillStore(Buzzies).Load(profile.Id, name, version);
         if (learned.Skill is not { } skill)
         {
-            AddToolLine(learned.Error ?? $"\"{saved.Name}\" version {saved.Version} isn't a learned skill.");
+            AddToolLine(learned.Error ?? $"\"{name}\" version {version} isn't a learned skill.");
             return;
         }
 
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = $"Run \"{saved.Name}\" on…",
+            Title = $"Run \"{name}\" on…",
             AllowMultiple = false,
             FileTypeFilter = [new FilePickerFileType("Excel workbook") { Patterns = ["*.xlsx"] }],
         });
@@ -83,14 +84,98 @@ public sealed partial class MainWindow
 
         if (result.Succeeded)
         {
-            MarkProcessedForSkill(profile.Id, saved.Name, input.Sha256, path, now);
-            AddToolLine($"\"{saved.Name}\" on {input.FileName}: {result.Summary}");
+            MarkProcessedForSkill(profile.Id, name, input.Sha256, path, now);
+            AddToolLine($"\"{name}\" on {input.FileName}: {result.Summary}");
         }
         else
         {
-            AddToolLine($"\"{saved.Name}\" on {input.FileName} wrote no report: {result.Summary}");
+            AddToolLine($"\"{name}\" on {input.FileName} wrote no report: {result.Summary}");
         }
-        await LearnedReportView.ShowAsync(this, $"{saved.Name} on {input.FileName}", result, TryLaunch);
+        await LearnedReportView.ShowAsync(this, $"{name} on {input.FileName}", result, TryLaunch);
+    }
+
+    /// <summary>The Buzzy menu's "Learned skills" submenu: Run again… and Forget… for each one, so a
+    /// learned skill can be run or deleted after the wizard has closed.</summary>
+    private void FillLearnedSkillsMenu(MenuItem parent, BuzzyProfile profile)
+    {
+        MenuItem Item(string header, Func<Task> action)
+        {
+            var item = new MenuItem { Header = header };
+            item.Click += (_, _) => _ = action();
+            return item;
+        }
+
+        parent.Items.Clear();
+        IReadOnlyList<WorkflowSummary> skills;
+        try
+        {
+            skills = new LearnedSkillStore(Buzzies).ListLearned(profile.Id);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            skills = [];
+        }
+
+        if (skills.Count == 0)
+        {
+            parent.Items.Add(new MenuItem { Header = "None yet: use Teach Buzzy…", IsEnabled = false });
+            return;
+        }
+        foreach (var skill in skills)
+        {
+            var name = skill.Name;
+            var version = skill.LatestVersion;
+            parent.Items.Add(new MenuItem
+            {
+                Header = $"{name} (v{version})",
+                Items =
+                {
+                    Item("Run again…", () => RunLearnedAgainAsync(Buzzies.Get(profile.Id) ?? profile, name, version)),
+                    Item("Forget…", () => ForgetLearnedSkillAsync(Buzzies.Get(profile.Id) ?? profile, name)),
+                },
+            });
+        }
+    }
+
+    /// <summary>Deletes a learned skill, every version of it, and the routines that run it: a
+    /// routine pinned to a forgotten skill could only ever fail.</summary>
+    private async Task ForgetLearnedSkillAsync(BuzzyProfile profile, string name)
+    {
+        var routines = _routines?.Database.ListRoutines(profile.Id).Where(r => r.SkillName == name).ToList() ?? [];
+        var routineText = routines.Count switch
+        {
+            0 => "No routine uses it.",
+            1 => $"Its routine \"{routines[0].Name}\" and that routine's history are deleted too.",
+            _ => $"Its {routines.Count} routines ({string.Join(", ", routines.Select(r => $"\"{r.Name}\""))}) and their history are deleted too.",
+        };
+        var confirmed = await ConfirmationDialog.ShowAsync(this, $"Forget \"{name}\"?",
+            $"{profile.Name} forgets every version of \"{name}\": its rules, its report template and its record of what was sent to the model. " +
+            $"{routineText} Reports it already made stay in the workspace's reports folder.");
+        if (!confirmed)
+            return;
+
+        try
+        {
+            if (_routines is not null && routines.Count > 0)
+            {
+                var ids = routines.Select(r => r.Id).ToHashSet();
+                foreach (var run in _routines.Database.ListRecentRuns(profile.Id, 50).Where(r => r.IsActive && ids.Contains(r.RoutineId)))
+                    _routines.Cancel(run.Id);
+                foreach (var routine in routines)
+                    _routines.Database.DeleteRoutine(routine.Id);
+            }
+            new LearnedSkillStore(Buzzies).Delete(profile.Id, name);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AddToolLine($"Couldn't forget \"{name}\": {ex.Message}");
+            return;
+        }
+
+        AddToolLine(routines.Count == 0
+            ? $"{profile.Name} forgot \"{name}\"."
+            : $"{profile.Name} forgot \"{name}\" and deleted {routines.Count} routine(s) that ran it.");
+        RefreshBuzzyRowStatus(profile.Id);
     }
 
     private void MarkProcessedForSkill(string buzzyId, string skillName, string sha256, string path, DateTimeOffset now)
