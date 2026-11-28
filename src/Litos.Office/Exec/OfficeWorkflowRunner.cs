@@ -2,6 +2,7 @@ using System.Globalization;
 using Litos.Office.Data;
 using Litos.Office.Excel;
 using Litos.Office.Plan;
+using Litos.Office.Reports;
 using Litos.Office.Word;
 
 namespace Litos.Office.Exec;
@@ -76,6 +77,7 @@ public static class OfficeWorkflowRunner
         {
             WriteWorkbookStep workbook => WriteWorkbook(inputs, workbook, loaded.Table, result, report, ct),
             WriteDocumentStep document => WriteDocument(inputs, document, loaded.Table, result, report, ct),
+            WritePresentationStep presentation => WritePresentation(inputs, presentation, loaded.Table, result, report, ct),
             _ => (null, report, "The skill's plan has no way to write the report."),
         };
         report = written.Report;
@@ -137,6 +139,28 @@ public static class OfficeWorkflowRunner
 
         var roundtrip = inputs.Validation.Rules.Any(r => r.Id == ValidationRunner.Roundtrip);
         report = new ValidationReport([.. report.Items, .. WordReportCheck.Check(inputs.TemplateBytes, written, write, result, scalars, roundtrip)]);
+        return report.HasFailures ? (null, report, null) : (written.Bytes, report, null);
+    }
+
+    /// <summary>The deck: like a Word report, plus the layout checks a fixed-size slide needs.</summary>
+    private static (byte[]? Bytes, ValidationReport Report, string? Error) WritePresentation(
+        RunInputs inputs, WritePresentationStep write, Table source, ExecResult result, ValidationReport report, CancellationToken ct)
+    {
+        IReadOnlyList<ScalarValue> scalars;
+        DocumentWrite written;
+        try
+        {
+            scalars = ScalarValues.Compute(write, source, result, inputs.Now);
+            written = Pptx.PptWriter.Write(inputs.TemplateBytes, write, result, scalars, ct);
+        }
+        catch (Exception ex) when (ex is OfficeFileException or IOException or InvalidOperationException or ArgumentException
+                                       or DocumentFormat.OpenXml.Packaging.OpenXmlPackageException or System.Xml.XmlException)
+        {
+            return (null, report, $"The deck couldn't be written: {ex.Message}");
+        }
+
+        var roundtrip = inputs.Validation.Rules.Any(r => r.Id == ValidationRunner.Roundtrip);
+        report = new ValidationReport([.. report.Items, .. Pptx.PptReportCheck.Check(inputs.TemplateBytes, written, write, result, scalars, roundtrip)]);
         return report.HasFailures ? (null, report, null) : (written.Bytes, report, null);
     }
 

@@ -7,14 +7,14 @@ namespace Litos.Office.Exec;
 public sealed record ScalarValue(string Id, CellValue Value, string Text);
 
 /// <summary>
-/// The values a Word report's fields take on a run (Word design §3 ScalarValues), in one place so
+/// The values a Word report's or a deck's fields take on a run (Word design §3 ScalarValues), in one place so
 /// learning, the test run and a scheduled run can't disagree. Everything comes from the run's own
 /// data and clock: grand totals of report columns, row counts, the smallest or largest value of an
 /// input column over all its rows, and the run's date.
 /// </summary>
 public static class ScalarValues
 {
-    public static IReadOnlyList<ScalarValue> Compute(WriteDocumentStep step, Table source, ExecResult result, DateTimeOffset now) =>
+    public static IReadOnlyList<ScalarValue> Compute(WriteFilledStep step, Table source, ExecResult result, DateTimeOffset now) =>
         [.. step.Fields.Select(f =>
         {
             var value = ValueOf(f.Source, step, source, result, now);
@@ -23,7 +23,7 @@ public static class ScalarValues
 
     /// <summary>The value, or <see cref="CellValue.Empty"/> when there is none (a min of a column
     /// with no values): a run treats that as a failure rather than writing a blank.</summary>
-    public static CellValue ValueOf(ScalarSource source, WriteDocumentStep step, Table input, ExecResult result, DateTimeOffset now)
+    public static CellValue ValueOf(ScalarSource source, WriteFilledStep step, Table input, ExecResult result, DateTimeOffset now)
     {
         var today = now.DateTime.Date;
         switch (source.Kind)

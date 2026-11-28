@@ -324,7 +324,7 @@ public sealed class TeachingFlow
         bool Mine(PlanIssue issue) => field == TeachingName.OutputSheet
             ? issue.Path.StartsWith("steps[", StringComparison.Ordinal) && issue.Path.EndsWith(".sheet", StringComparison.Ordinal)
             : issue.Path == "output.fileNamePattern";
-        return PlanAssembler.Build(_candidates, _selection, names, Analysis.Word?.Table?.Formats).Issues.FirstOrDefault(Mine)?.Message;
+        return PlanAssembler.Build(_candidates, _selection, names, Analysis.Shape).Issues.FirstOrDefault(Mine)?.Message;
     }
 
     private void ThrowIfSaved()

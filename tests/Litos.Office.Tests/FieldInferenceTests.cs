@@ -4,6 +4,7 @@ using Litos.Office.Learning;
 using Litos.Office.Plan;
 using Litos.Office.Word;
 using static Litos.Office.Tests.DocxFixtures;
+using Litos.Office.Reports;
 
 namespace Litos.Office.Tests;
 
@@ -28,7 +29,7 @@ public sealed class FieldInferenceTests : IDisposable
     private static Learned Learn(byte[] example, Table source, InferenceLimits? limits = null)
     {
         var report = WordReader.Read(example, "Sales Final.docx");
-        var (table, blocker) = WordReader.ChooseDataTable(report, source.ColumnNames);
+        var (table, blocker) = ReportTables.ChooseDataTable(report, source.ColumnNames);
         Assert.Null(blocker);
         var (data, total) = ExampleTable.Split(table!.Table, table.HasTotalRow);
         var set = CandidateInference.Infer(source, data, total);
@@ -170,7 +171,7 @@ public sealed class FieldInferenceTests : IDisposable
     // ---- assembling and running --------------------------------------------------------------
 
     private static AssembledPlan Assemble(Learned learned, IReadOnlyDictionary<string, string>? selection = null) =>
-        PlanAssembler.Build(learned.Set, selection, new PlanNames("monthly-sales-report", "Sales", "Report", "Sales Report {date}.docx"), learned.Table.Formats);
+        PlanAssembler.Build(learned.Set, selection, new PlanNames("monthly-sales-report", "Sales", "Report", "Sales Report {date}.docx"), new ReportShape(ReportFormat.Word, learned.Table.Formats));
 
     [Fact]
     public void ThePreferredPlan_WritesADocument_WithEveryFieldSlot()

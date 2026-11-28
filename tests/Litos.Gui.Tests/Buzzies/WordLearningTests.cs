@@ -3,6 +3,7 @@ using Litos.Gui.Buzzies.Learning;
 using Litos.Office;
 using Litos.Office.Learning;
 using Litos.Office.Plan;
+using Litos.Office.Reports;
 
 namespace Litos.Gui.Tests.Buzzies;
 
@@ -40,7 +41,7 @@ public class WordLearningTests
     {
         var analysis = Analysis();
 
-        Assert.Equal(ReportKind.Word, analysis.Kind);
+        Assert.Equal(ReportFormat.Word, analysis.Kind);
         Assert.True(analysis.CanLearn, string.Join("; ", analysis.Candidates.Blockers));
         Assert.Null(analysis.Layout);
         Assert.Equal(["Region", "Total Sales"], analysis.ExampleSheet.Table.ColumnNames);

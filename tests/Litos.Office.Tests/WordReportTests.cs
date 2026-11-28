@@ -7,6 +7,7 @@ using Litos.Office.Word;
 using static Litos.Office.Tests.DocxFixtures;
 using NumberFormat = Litos.Office.Data.NumberFormat;
 using WTable = DocumentFormat.OpenXml.Wordprocessing.Table;
+using Litos.Office.Reports;
 
 namespace Litos.Office.Tests;
 

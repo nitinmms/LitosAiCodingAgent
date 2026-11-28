@@ -1,15 +1,11 @@
-using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
 using Litos.Office.Exec;
 using Litos.Office.Plan;
+using Litos.Office.Reports;
 using WTable = DocumentFormat.OpenXml.Wordprocessing.Table;
 
 namespace Litos.Office.Word;
-
-/// <summary>A written report, in memory. <see cref="Problems"/> lists every placeholder that
-/// couldn't be filled and every field that had nowhere to go; a report with any is never published.</summary>
-public sealed record DocumentWrite(byte[] Bytes, int DataTable, IReadOnlyList<string> Problems);
 
 /// <summary>
 /// Fills a stored Word template for one run (Word design §3 WordWriter): fields first, then one
@@ -17,11 +13,8 @@ public sealed record DocumentWrite(byte[] Bytes, int DataTable, IReadOnlyList<st
 /// value is only ever text. Values are written after the placeholders were found, and never scanned
 /// again, so a cell that happens to read "{{f1}}" stays exactly that.
 /// </summary>
-public static partial class WordWriter
+public static class WordWriter
 {
-    [GeneratedRegex(@"\{\{([fct])(\d{1,4})\}\}", RegexOptions.CultureInvariant)]
-    private static partial Regex Placeholder();
-
     public static DocumentWrite Write(byte[] template, WriteDocumentStep step, ExecResult result, IReadOnlyList<ScalarValue> scalars, CancellationToken ct = default)
     {
         var problems = new List<string>();
@@ -32,10 +25,10 @@ public static partial class WordWriter
         {
             var main = doc.MainDocumentPart ?? throw new OfficeFileException("not_a_document", "The skill's report template has no document part.");
             var tables = main.Document?.Body?.Descendants<WTable>().Where(t => !t.Ancestors<WTable>().Any()).ToList() ?? [];
-            dataIndex = tables.FindIndex(t => RowWith(t, WordTemplateExtractor.Cell(0)) is not null);
+            dataIndex = tables.FindIndex(t => RowWith(t, Placeholders.Cell(0)) is not null);
             var table = dataIndex >= 0 ? tables[dataIndex] : null;
-            var rowTemplate = table is null ? null : RowWith(table, WordTemplateExtractor.Cell(0));
-            var totalRow = table is null ? null : RowWith(table, WordTemplateExtractor.Total(0));
+            var rowTemplate = table is null ? null : RowWith(table, Placeholders.Cell(0));
+            var totalRow = table is null ? null : RowWith(table, Placeholders.Total(0));
             if (table is null)
                 problems.Add("The report template has no data table.");
 
@@ -63,7 +56,7 @@ public static partial class WordWriter
             foreach (var text in root.Descendants<Text>().Where(t => t.Text.Contains("{{", StringComparison.Ordinal)).ToList())
             {
                 var inTemplateRows = text.Ancestors<TableRow>().Any(r => ReferenceEquals(r, rowTemplate) || ReferenceEquals(r, totalRow));
-                var filled = Placeholder().Replace(text.Text, m =>
+                var filled = Placeholders.Pattern().Replace(text.Text, m =>
                 {
                     var id = m.Groups[1].Value + m.Groups[2].Value;
                     if (m.Groups[1].Value != "f")
@@ -118,7 +111,7 @@ public static partial class WordWriter
     {
         foreach (var text in row.Descendants<Text>().Where(t => t.Text.Contains("{{", StringComparison.Ordinal)).ToList())
         {
-            var filled = Placeholder().Replace(text.Text, m =>
+            var filled = Placeholders.Pattern().Replace(text.Text, m =>
             {
                 if (m.Groups[1].Value != kind)
                     return m.Value;

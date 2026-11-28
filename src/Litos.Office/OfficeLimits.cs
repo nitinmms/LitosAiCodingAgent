@@ -13,7 +13,8 @@ public sealed record OfficeLimits(
     int MaxColumns = 100,
     int MaxCellChars = 32_767,
     int MaxParagraphs = 20_000,
-    int MaxTableRows = 5_000)
+    int MaxTableRows = 5_000,
+    int MaxSlides = 200)
 {
     public static OfficeLimits Default { get; } = new();
 }

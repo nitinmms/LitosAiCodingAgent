@@ -5,6 +5,7 @@ using Litos.Office.Word;
 using static Litos.Office.Tests.DocxFixtures;
 using NumberFormat = Litos.Office.Data.NumberFormat;
 using Table = DocumentFormat.OpenXml.Wordprocessing.Table;
+using Litos.Office.Reports;
 
 namespace Litos.Office.Tests;
 
@@ -208,7 +209,7 @@ public class WordReaderTests
             .Table(["region", "Total Sales"], ["East", "5"])
             .Table(["Region", "Status", "Notes"], ["East", "Completed", "-"]));
 
-        var (table, blocker) = WordReader.ChooseDataTable(report, ["Region", "Amount", "Status"]);
+        var (table, blocker) = ReportTables.ChooseDataTable(report, ["Region", "Amount", "Status"]);
 
         Assert.Null(blocker);
         Assert.Equal(2, table!.Index);
@@ -219,7 +220,7 @@ public class WordReaderTests
     {
         var report = Read(New().Table(["Region", "Sales"], ["East", "5"]).Table(["Region", "Count"], ["East", "1"]));
 
-        var (table, blocker) = WordReader.ChooseDataTable(report, ["Region", "Amount"]);
+        var (table, blocker) = ReportTables.ChooseDataTable(report, ["Region", "Amount"]);
 
         Assert.Null(table);
         Assert.Contains("Tables 1 and 2", blocker);
@@ -232,7 +233,7 @@ public class WordReaderTests
         merged.Elements<TableRow>().Last().Elements<TableCell>().First().PrependChild(new TableCellProperties(new VerticalMerge()));
         var report = Read(New().Table(["Site"], ["Pune"]).Add(merged));
 
-        var (table, blocker) = WordReader.ChooseDataTable(report, ["Region", "Amount"]);
+        var (table, blocker) = ReportTables.ChooseDataTable(report, ["Region", "Amount"]);
 
         Assert.Null(table);
         Assert.Contains("No table in Sales Report.docx", blocker);
@@ -242,7 +243,7 @@ public class WordReaderTests
     [Fact]
     public void ChooseDataTable_ExplainsAReportWithNoTable()
     {
-        var (_, blocker) = WordReader.ChooseDataTable(Read(New().P("Just text")), ["Region"]);
+        var (_, blocker) = ReportTables.ChooseDataTable(Read(New().P("Just text")), ["Region"]);
 
         Assert.Contains("has no table", blocker);
         Assert.Contains("aren't supported yet", blocker);

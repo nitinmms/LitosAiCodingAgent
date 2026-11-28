@@ -1,12 +1,9 @@
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
+using Litos.Office.Reports;
 using WTable = DocumentFormat.OpenXml.Wordprocessing.Table;
 
 namespace Litos.Office.Word;
-
-/// <summary>Where a field's value sits in the example: characters [Start, Start + Length) of a
-/// paragraph's text, addressed as <see cref="TextSpan"/> addresses it.</summary>
-public sealed record FieldSpan(string Id, string Part, int Paragraph, int Start, int Length);
 
 /// <summary>
 /// Turns the completed example into the report template a skill stores (Word design §3): each
@@ -17,12 +14,6 @@ public sealed record FieldSpan(string Id, string Part, int Paragraph, int Start,
 /// </summary>
 public static class WordTemplateExtractor
 {
-    public static string Field(string id) => "{{" + id + "}}";
-
-    public static string Cell(int column) => "{{c" + column + "}}";
-
-    public static string Total(int column) => "{{t" + column + "}}";
-
     public static byte[] Extract(byte[] exampleBytes, ReportTable dataTable, IReadOnlyList<FieldSpan> fields)
     {
         if (dataTable.Problem is not null)
@@ -43,7 +34,7 @@ public static class WordTemplateExtractor
             {
                 if (!roots.TryGetValue(span.Part, out var paragraphs) || span.Paragraph < 0 || span.Paragraph >= paragraphs.Count)
                     throw new ArgumentException($"Field {span.Id} points at a paragraph the example doesn't have.", nameof(fields));
-                WordText.ReplaceSpan(paragraphs[span.Paragraph], span.Start, span.Length, Field(span.Id));
+                WordText.ReplaceSpan(paragraphs[span.Paragraph], span.Start, span.Length, Placeholders.Field(span.Id));
             }
 
             var body = main.Document!.Body!;
@@ -70,12 +61,12 @@ public static class WordTemplateExtractor
 
         var cells = template.Elements<TableCell>().ToList();
         for (var c = 0; c < cells.Count; c++)
-            WordText.SetCellText(cells[c], Cell(c));
+            WordText.SetCellText(cells[c], Placeholders.Cell(c));
         if (total is not null)
         {
             var totalCells = total.Elements<TableCell>().ToList();
             for (var c = 0; c < totalCells.Count; c++)
-                WordText.SetCellText(totalCells[c], Total(c));
+                WordText.SetCellText(totalCells[c], Placeholders.Total(c));
         }
     }
 

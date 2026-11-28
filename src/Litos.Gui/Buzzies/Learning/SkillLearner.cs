@@ -7,10 +7,9 @@ using Litos.Office.Data;
 using Litos.Office.Excel;
 using Litos.Office.Learning;
 using Litos.Office.Word;
+using Litos.Office.Reports;
 
 namespace Litos.Gui.Buzzies.Learning;
-
-public enum ReportKind { Excel, Word }
 
 /// <summary>A Word example: the report as read, its data table (null when none could be chosen),
 /// and the fields found in its text.</summary>
@@ -38,7 +37,10 @@ public sealed record LearningAnalysis(
 {
     public bool CanLearn => Candidates.CanLearn;
 
-    public ReportKind Kind => Word is null ? ReportKind.Excel : ReportKind.Word;
+    public ReportFormat Kind => Word is null ? ReportFormat.Excel : ReportFormat.Word;
+
+    /// <summary>What the assembler needs for a filled report; null for Excel (or nothing to fill).</summary>
+    public ReportShape? Shape => Word?.Table is { } table ? new ReportShape(Kind, table.Formats) : null;
 
     public IReadOnlyList<Finding> Findings => [.. SourceSheet.Findings, .. ExampleSheet.Findings];
 }
@@ -85,7 +87,7 @@ public static class SkillLearner
         OfficeLimits? limits, CancellationToken ct)
     {
         var report = WordReader.Read(example.Bytes, example.FileName, limits, ct);
-        var (table, blocker) = WordReader.ChooseDataTable(report, sourceSheet.Table.ColumnNames);
+        var (table, blocker) = ReportTables.ChooseDataTable(report, sourceSheet.Table.ColumnNames);
         var tableSheet = TableSheet(table, report, example);
         if (table is null)
         {
@@ -149,7 +151,7 @@ public static class SkillLearner
     /// <summary>Builds the plan from the current choices and replays it on the original file.</summary>
     public static (AssembledPlan Plan, ReplayResult Replay) Assemble(LearningAnalysis analysis, IReadOnlyDictionary<string, string> selection, PlanNames names)
     {
-        var assembled = PlanAssembler.Build(analysis.Candidates, selection, names, analysis.Word?.Table?.Formats);
+        var assembled = PlanAssembler.Build(analysis.Candidates, selection, names, analysis.Shape);
         if (!assembled.Ok)
             return (assembled, new ReplayResult(false, assembled.Issues.Select(i => i.ToString()).ToList(), false));
 
@@ -165,7 +167,7 @@ public static class SkillLearner
         new(draft.SkillName,
             analysis.SourceSheet.Style.SheetName,
             analysis.ExampleSheet.Style.SheetName,
-            $"{Sanitize(draft.Title)} {{date}}{(analysis.Kind == ReportKind.Word ? ".docx" : ".xlsx")}");
+            $"{Sanitize(draft.Title)} {{date}}{(analysis.Kind == ReportFormat.Word ? ".docx" : ".xlsx")}");
 
     private static string Sanitize(string title)
     {

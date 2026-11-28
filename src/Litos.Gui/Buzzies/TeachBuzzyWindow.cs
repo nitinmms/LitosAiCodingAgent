@@ -9,6 +9,7 @@ using Litos.Gui.Buzzies.Learning;
 using Litos.Gui.Buzzies.Workflows;
 using Litos.Office;
 using Litos.Office.Learning;
+using Litos.Office.Reports;
 
 namespace Litos.Gui.Buzzies;
 
@@ -268,7 +269,7 @@ public sealed class TeachBuzzyWindow : Window
             Section("Inputs"),
             Hint(FileLine("Original", flow.Analysis.Source.FileName, flow.Analysis.SourceSheet.Style.SheetName, flow.Analysis.SourceSheet.Table)),
             Hint(FileLine("Example", flow.Analysis.Example.FileName, flow.Analysis.ExampleSheet.Style.SheetName, flow.Analysis.ExampleSheet.Table,
-                flow.Analysis.Kind == ReportKind.Word)));
+                flow.Analysis.Kind == ReportFormat.Word)));
 
         if (flow.Questions.Count > 0)
         {
@@ -292,7 +293,7 @@ public sealed class TeachBuzzyWindow : Window
 
         page.Children.Add(Section("Output"));
         page.Children.Add(NameBox(flow, TeachingName.SkillName, "Skill name", Refresh, VersionHint));
-        if (flow.Analysis.Kind == ReportKind.Excel)
+        if (flow.Analysis.Kind == ReportFormat.Excel)
             page.Children.Add(NameBox(flow, TeachingName.OutputSheet, "Sheet name in the report", Refresh, null));
         page.Children.Add(NameBox(flow, TeachingName.FileNamePattern, "Report file name ({date}, {period} and {input} are filled in)", Refresh, null));
 

@@ -3,6 +3,7 @@ using Litos.Office.Data;
 using Litos.Office.Exec;
 using Litos.Office.Plan;
 using Litos.Office.Word;
+using Litos.Office.Reports;
 
 namespace Litos.Office.Learning;
 
@@ -221,7 +222,7 @@ public static partial class FieldInference
     /// be checked this way and are skipped.</summary>
     public static IReadOnlyList<string> Replay(WorkflowPlan plan, Table source, IReadOnlyList<FieldFound> found)
     {
-        if (plan.Steps.OfType<WriteDocumentStep>().SingleOrDefault() is not { } step)
+        if (plan.Steps.OfType<WriteFilledStep>().SingleOrDefault() is not { } step)
             return [];
         var result = PlanExecutor.Execute(plan, source);
         var texts = found.ToDictionary(f => f.Span.Id, f => f.Text, StringComparer.Ordinal);

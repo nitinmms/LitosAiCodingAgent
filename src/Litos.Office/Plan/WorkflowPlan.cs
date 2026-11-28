@@ -33,6 +33,7 @@ public sealed record PlanInput(string Id, string Format, string? Sheet, IReadOnl
 [JsonDerivedType(typeof(DerivedColumnStep), "derivedColumn")]
 [JsonDerivedType(typeof(WriteWorkbookStep), "writeWorkbook")]
 [JsonDerivedType(typeof(WriteDocumentStep), "writeDocument")]
+[JsonDerivedType(typeof(WritePresentationStep), "writePresentation")]
 public abstract record StepSpec;
 
 public enum FilterOperator { Equals, NotEquals, In, NotIn, Gt, Gte, Lt, Lte }
@@ -98,6 +99,13 @@ public sealed record WriteWorkbookStep(
     bool IncludeGrandTotal,
     string? GrandTotalLabel = null) : WriteStep;
 
+/// <summary>A report written by filling a stored template (a Word report or a deck): its table
+/// from the output rows, and each field's value where the example had it.</summary>
+public abstract record WriteFilledStep : WriteStep
+{
+    public abstract IReadOnlyList<DocumentField> Fields { get; init; }
+}
+
 /// <summary>Writes the report into the stored Word template (Word design §3): one row of its data
 /// table per output row, the totals row when asked for, and each field's value where the example
 /// had it.</summary>
@@ -106,7 +114,17 @@ public sealed record WriteDocumentStep(
     IReadOnlyList<ColumnMap> Columns,
     bool IncludeGrandTotal,
     IReadOnlyList<DocumentField> Fields,
-    string? GrandTotalLabel = null) : WriteStep;
+    string? GrandTotalLabel = null) : WriteFilledStep;
+
+/// <summary>Writes the report into the stored deck (PowerPoint design §3): the same shape as a
+/// Word report. Slides are never added, removed or reordered; only text and the data table's rows
+/// change.</summary>
+public sealed record WritePresentationStep(
+    string Template,
+    IReadOnlyList<ColumnMap> Columns,
+    bool IncludeGrandTotal,
+    IReadOnlyList<DocumentField> Fields,
+    string? GrandTotalLabel = null) : WriteFilledStep;
 
 public enum ScalarKind
 {

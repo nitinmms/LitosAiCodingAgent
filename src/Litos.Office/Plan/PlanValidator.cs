@@ -31,6 +31,7 @@ public static class PlanValidator
     public const int MaxNameChars = 64;
     public const string TemplateFileName = "report-template.xlsx";
     public const string DocumentTemplateFileName = "report-template.docx";
+    public const string PresentationTemplateFileName = "report-template.pptx";
     public const int MaxFields = 40;
     private static readonly string[] AllowedTokens = ["{date}", "{period}", "{input}"];
 
@@ -135,7 +136,10 @@ public static class PlanValidator
                         CheckWrite(write, path, schema, Issue);
                         break;
                     case WriteDocumentStep document:
-                        CheckDocument(document, path, schema, inputSchema, Issue);
+                        CheckFilled(document, DocumentTemplateFileName, path, schema, inputSchema, Issue);
+                        break;
+                    case WritePresentationStep presentation:
+                        CheckFilled(presentation, PresentationTemplateFileName, path, schema, inputSchema, Issue);
                         break;
                     default:
                         Issue(path, "Unknown step.");
@@ -150,7 +154,7 @@ public static class PlanValidator
         else
         {
             // The output format follows from how the report is written, never the other way round.
-            var format = plan.Steps?.LastOrDefault() is WriteDocumentStep ? "docx" : "xlsx";
+            var format = FormatOf(plan);
             if (plan.Output.Format != format)
                 Issue("output.format", $"This report is written as {format}, so the output format must be \"{format}\".");
             if (plan.Output.Overwrite)
@@ -328,11 +332,11 @@ public static class PlanValidator
 
     /// <summary>The Word report: the same column rules as a workbook, a format for each column
     /// that fits its values, and fields that each name a value Litos can compute.</summary>
-    private static void CheckDocument(WriteDocumentStep write, string path, Dictionary<string, ColumnType?> schema,
+    private static void CheckFilled(WriteFilledStep write, string template, string path, Dictionary<string, ColumnType?> schema,
         Dictionary<string, ColumnType?> inputSchema, Action<string, string> issue)
     {
-        if (write.Template != DocumentTemplateFileName)
-            issue($"{path}.template", $"The template must be the skill's own \"{DocumentTemplateFileName}\".");
+        if (write.Template != template)
+            issue($"{path}.template", $"The template must be the skill's own \"{template}\".");
         CheckColumns(write, path, schema, issue);
         for (var c = 0; c < (write.Columns?.Count ?? 0); c++)
         {
@@ -388,7 +392,7 @@ public static class PlanValidator
 
     /// <summary>What a field's value is (a number or a date), or null after reporting why it can't
     /// be computed. A grand total is of a report column; a min or max is of an input column.</summary>
-    private static ColumnType? FieldType(ScalarSource source, WriteDocumentStep write, Dictionary<string, ColumnType?> schema,
+    private static ColumnType? FieldType(ScalarSource source, WriteFilledStep write, Dictionary<string, ColumnType?> schema,
         Dictionary<string, ColumnType?> inputSchema, string path, Action<string, string> issue)
     {
         var takesColumn = source.Kind is ScalarKind.GrandTotal or ScalarKind.ColumnMin or ScalarKind.ColumnMax;
@@ -470,6 +474,16 @@ public static class PlanValidator
     private static bool IsAffix(string? affix) =>
         affix is not null && affix.Length <= NumberFormat.MaxAffixChars
         && !affix.Any(c => char.IsControl(c) || char.IsAsciiDigit(c) || c is '{' or '}' or '<' or '>' or '&');
+
+    /// <summary>The output format a plan's last step writes: the one place it is decided.</summary>
+    public static string FormatOf(WorkflowPlan plan) => FormatOf(plan.Steps?.LastOrDefault());
+
+    public static string FormatOf(StepSpec? lastStep) => lastStep switch
+    {
+        WriteDocumentStep => "docx",
+        WritePresentationStep => "pptx",
+        _ => "xlsx",
+    };
 
     /// <summary>"f1" to "f999": the placeholder name a field has in the template.</summary>
     internal static bool IsFieldId(string id) =>
