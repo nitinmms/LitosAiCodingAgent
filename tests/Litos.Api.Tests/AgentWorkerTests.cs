@@ -344,6 +344,76 @@ public class AgentWorkerTests
             Task.FromResult(ToolResult.Ok("ok"));
     }
 
+    // A provider whose stream finishes without ever yielding to another thread, so the whole turn
+    // can complete inside StartOrSteerTurn's own call to RunTurnAsync.
+    private sealed class SynchronousChatProvider(bool modelListFails = false) : Litos.Agent.Providers.IChatProvider
+    {
+        public string ProviderName => "fake";
+
+        public Task<IReadOnlyList<Litos.Agent.Providers.ModelInfo>> ListModelsAsync(CancellationToken ct) =>
+            modelListFails
+                ? throw new HttpRequestException("network down")
+                : Task.FromResult<IReadOnlyList<Litos.Agent.Providers.ModelInfo>>(
+                    [new Litos.Agent.Providers.ModelInfo("fake-model", "Fake", IsDefault: true, ContextLength: 100_000)]);
+
+        public async IAsyncEnumerable<AgentEvent> StreamAsync(
+            Litos.Agent.Providers.ChatRequest request, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+        {
+            await Task.CompletedTask;
+            yield return new TextDelta("done");
+            yield return new MessageCompleted(ChatMessage.Assistant([new TextBlock("done")]), new UsageInfo(1, 1));
+        }
+    }
+
+    private sealed class SingleProviderFactory(Litos.Agent.Providers.IChatProvider provider) : Litos.Agent.Providers.IChatProviderFactory
+    {
+        public Litos.Agent.Providers.IChatProvider Resolve(string providerName) => provider;
+    }
+
+    // Regression: StartOrSteerTurn re-registered the turn (to record its Task) after starting it.
+    // A turn that finished before that line had already removed itself, so the re-registration
+    // left the session marked active forever and every later message was "steered" into a turn
+    // that no longer existed, silently lost. Found by the voice bridge's tests (ReadMe_VoiceDrive.md).
+    [Fact]
+    public async Task StartOrSteerTurn_TurnThatFinishesImmediately_DoesNotLeaveTheSessionActive()
+    {
+        var loopFactory = new AgentLoopFactory(
+            new FakeTranscriptStore(), new ContextAccountant(),
+            new NoopSystemPromptProvider(), new Compactor(new CompactionSettings()));
+        var config = new LitosConfig(
+            DefaultProvider: "fake", DefaultModel: "fake-model", LastWorkingDirectory: null,
+            ApiKeys: new Dictionary<string, string> { ["fake"] = "unused" });
+        var worker = new AgentWorker(
+            new SingleProviderFactory(new SynchronousChatProvider()), loopFactory, new ToolRegistryFactory([], []), new FakeTranscriptStore(), config);
+
+        var events = worker.StartOrSteerTurn(SessionOwner.Local, "session-1", [new TextBlock("hi")], CancellationToken.None, out _);
+        await DrainAsync(events!).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(worker.IsTurnActiveFor(SessionOwner.Local, "session-1"));
+        worker.StartOrSteerTurn(SessionOwner.Local, "session-1", [new TextBlock("again")], CancellationToken.None, out var secondOutcome);
+        Assert.Equal(TurnOutcome.Started, secondOutcome);
+    }
+
+    // Regression: model resolution ran before the turn's try/finally, so a failing ListModelsAsync
+    // never completed the event stream (readers hung forever) and never released the session.
+    [Fact]
+    public async Task StartOrSteerTurn_ModelResolutionFails_StreamEndsAndSessionIsReleased()
+    {
+        var loopFactory = new AgentLoopFactory(
+            new FakeTranscriptStore(), new ContextAccountant(),
+            new NoopSystemPromptProvider(), new Compactor(new CompactionSettings()));
+        var config = new LitosConfig(
+            DefaultProvider: "fake", DefaultModel: "fake-model", LastWorkingDirectory: null,
+            ApiKeys: new Dictionary<string, string> { ["fake"] = "unused" });
+        var worker = new AgentWorker(
+            new SingleProviderFactory(new SynchronousChatProvider(modelListFails: true)), loopFactory, new ToolRegistryFactory([], []), new FakeTranscriptStore(), config);
+
+        var events = worker.StartOrSteerTurn(SessionOwner.Local, "session-1", [new TextBlock("hi")], CancellationToken.None, out _);
+        await DrainAsync(events!).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await WaitUntilAsync(() => !worker.IsTurnActiveFor(SessionOwner.Local, "session-1"));
+    }
+
     private static async Task<List<AgentEvent>> DrainAsync(System.Threading.Channels.ChannelReader<AgentEvent> reader)
     {
         var events = new List<AgentEvent>();
