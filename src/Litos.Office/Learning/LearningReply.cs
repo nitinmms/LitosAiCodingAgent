@@ -2,7 +2,9 @@ using System.Text.Json;
 
 namespace Litos.Office.Learning;
 
-public sealed record LearningQuestion(string SlotId, string Text, IReadOnlyList<string> OptionIds);
+/// <param name="Seen">What a screenshot showed about this decision, as the model put it (sanitized,
+/// display only): it never changes the selection and never answers the question.</param>
+public sealed record LearningQuestion(string SlotId, string Text, IReadOnlyList<string> OptionIds, string? Seen = null);
 
 /// <summary>What the model contributed, after Litos checked it: names and prose only, a selection
 /// restricted to real candidate ids, and questions only about ambiguous decisions.</summary>
@@ -81,7 +83,9 @@ public static class LearningReply
                 var slot = slotId is null ? null : set.Slot(slotId);
                 if (slot is null || !slot.Ambiguous || string.IsNullOrWhiteSpace(text) || questions.Any(q => q.SlotId == slot.SlotId))
                     continue;
-                questions.Add(new LearningQuestion(slot.SlotId, text, slot.Options.Select(option => option.Id).ToList()));
+                var seen = Text(item, "seen", 200);
+                questions.Add(new LearningQuestion(slot.SlotId, text, slot.Options.Select(option => option.Id).ToList(),
+                    string.IsNullOrWhiteSpace(seen) ? null : seen));
             }
         }
         AddMissingQuestions(set, questions);

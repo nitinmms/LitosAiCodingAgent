@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using Litos.Gui.Buzzies.Workflows;
 using Litos.Office;
 using Litos.Office.Excel;
+using Litos.Office.Learning;
 using Litos.Office.Plan;
 
 namespace Litos.Gui.Buzzies.Learning;
@@ -89,7 +90,8 @@ public sealed record LearnedSkillDraft(
     string SharedPayload,
     DateTimeOffset TestedAt,
     string TestInputSha256,
-    string TestSummary);
+    string TestSummary,
+    DemonstrationEvidence? Evidence = null);
 
 /// <summary>
 /// Storage for learned skills: Excel, Word or PowerPoint reports (design §3 LearnedSkillStore). A learned skill is an ordinary
@@ -105,6 +107,10 @@ public sealed class LearnedSkillStore(BuzzyStore store)
     public const string ValidationFile = "validation.json";
     public const string ManifestFile = "manifest.json";
     public const string SharedFile = "shared-with-model.txt";
+
+    /// <summary>What screenshots showed when the skill was taught (Watching design §2 decision 6);
+    /// written only when there were screenshots, and never read to run the skill.</summary>
+    public const string ObservationsFile = "observations.json";
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
@@ -151,6 +157,8 @@ public sealed class LearnedSkillStore(BuzzyStore store)
             File.WriteAllBytes(Path.Combine(staging, LearnedManifest.TemplateFileOf(kind)), draft.Template);
             File.WriteAllText(Path.Combine(staging, ManifestFile), JsonSerializer.Serialize(manifest, ManifestJson), Utf8NoBom);
             File.WriteAllText(Path.Combine(staging, SharedFile), draft.SharedPayload, Utf8NoBom);
+            if (draft.Evidence is { } evidence)
+                File.WriteAllText(Path.Combine(staging, ObservationsFile), evidence.ToJson(), Utf8NoBom);
             if (Directory.Exists(sidecar))
                 BuzzyStore.DeleteTreeWithoutFollowingLinks(sidecar);
             Directory.Move(staging, sidecar);

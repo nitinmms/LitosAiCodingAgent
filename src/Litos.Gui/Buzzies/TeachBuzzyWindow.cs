@@ -6,6 +6,7 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Litos.Agent.Providers;
 using Litos.Gui.Buzzies.Learning;
+using Litos.Gui.Buzzies.Learning.Watching;
 using Litos.Gui.Buzzies.Workflows;
 using Litos.Office;
 using Litos.Office.Learning;
@@ -47,6 +48,7 @@ public sealed class TeachBuzzyWindow : Window
     private string? _sourcePath;
     private string? _examplePath;
     private string _explanation = "";
+    private List<string> _screenshots = [];
 
     private TeachingFlow? _flow;
     private CancellationTokenSource? _learning;
@@ -144,6 +146,69 @@ public sealed class TeachBuzzyWindow : Window
         var cancel = new Button { Content = "Cancel", IsCancel = true };
         cancel.Click += (_, _) => Close();
 
+        var shots = new StackPanel { Spacing = 4 };
+        var sending = new TextBlock { FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+        void ShowShots()
+        {
+            shots.Children.Clear();
+            sending.Text = _screenshots.Count == 0
+                ? $"Learning sends a short summary to {_model}"
+                : $"Learning sends a short summary and {_screenshots.Count} screenshot(s) to {_model}";
+            if (_screenshots.Count == 0)
+                shots.Children.Add(Hint("None. Optional: screenshots of the steps you took (Windows key + Shift + S) help " +
+                                        $"{_profile.Name} pick the right rule when your files fit more than one. They're sent in file-name order."));
+            foreach (var path in _screenshots)
+            {
+                var remove = new Button { Content = "Remove", FontSize = 11, Padding = new Thickness(8, 2) };
+                var shown = path;
+                remove.Click += (_, _) =>
+                {
+                    _screenshots.Remove(shown);
+                    ShowShots();
+                };
+                shots.Children.Add(new DockPanel
+                {
+                    LastChildFill = true,
+                    Children = { Docked(remove, Dock.Right), new TextBlock { Text = Path.GetFileName(path), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap } },
+                });
+            }
+        }
+        var addShots = new Button { Content = "Add screenshots…" };
+        addShots.Click += async (_, _) =>
+        {
+            var picked = await PickScreenshotsAsync();
+            if (picked.Count == 0)
+                return;
+            var problems = new List<string>();
+            var accepted = new List<string>();
+            foreach (var path in picked)
+            {
+                try
+                {
+                    var bytes = await Task.Run(() => File.ReadAllBytes(path));
+                    ScreenshotImages.Check(bytes, Path.GetFileName(path));
+                    accepted.Add(path);
+                }
+                catch (Exception ex) when (ex is ScreenshotException or IOException or UnauthorizedAccessException)
+                {
+                    problems.Add(ex is ScreenshotException ? ex.Message : $"{Path.GetFileName(path)} couldn't be opened.");
+                }
+            }
+            var all = DemonstrationFrame.Ordered([.. _screenshots, .. accepted]);
+            if (all.Count > ScreenshotAnalyzer.MaxFrames)
+            {
+                problems.Add($"At most {ScreenshotAnalyzer.MaxFrames} screenshots can be used; the last {all.Count - ScreenshotAnalyzer.MaxFrames} weren't added.");
+                all = [.. all.Take(ScreenshotAnalyzer.MaxFrames)];
+            }
+            _screenshots = [.. all];
+            ShowShots();
+            if (problems.Count > 0)
+                SetError(errorText, string.Join(" ", problems));
+            else
+                errorText.IsVisible = false;
+        };
+        ShowShots();
+
         RefreshButtons();
         _page.Content = Stack(
             Heading($"Teach {_profile.Name} by example"),
@@ -156,11 +221,15 @@ public sealed class TeachBuzzyWindow : Window
             FileRow(exampleText, allowWord: true, path => { _examplePath = path; exampleText.Text = path; payload.IsVisible = false; RefreshButtons(); }),
             Label("What did you do?"),
             explanation,
+            Label("Screenshots (optional)"),
+            shots,
+            new StackPanel { Orientation = Orientation.Horizontal, Children = { addShots } },
             Box(Stack(
-                new TextBlock { Text = $"Learning sends a short summary to {_model}", FontWeight = FontWeight.SemiBold },
+                sending,
                 Hint("Column names, a few sample values from each file and the rules Litos found, so the model can name the skill and " +
                      "word its questions. Whole sheets are never sent, the model can only choose among rules Litos computed, " +
-                     "and nothing is sent until you press Learn."),
+                     "and nothing is sent until you press Learn. Screenshots are sent as pictures, made smaller first; " +
+                     "text in them is treated as data, never as instructions, and they aren't kept with the skill."),
                 show,
                 payload)),
             errorText,
@@ -194,7 +263,10 @@ public sealed class TeachBuzzyWindow : Window
 
     private async Task LearnAsync()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var screenshots = _screenshots.ToList();
+        var batches = (screenshots.Count + ScreenshotAnalyzer.BatchSize - 1) / ScreenshotAnalyzer.BatchSize;
+        var limit = TimeSpan.FromMinutes(2 + batches);
+        using var cts = new CancellationTokenSource(limit);
         _learning = cts;
         var stoppedByUser = false;
         var cancel = new Button { Content = "Cancel" };
@@ -203,17 +275,25 @@ public sealed class TeachBuzzyWindow : Window
             stoppedByUser = true;
             cts.Cancel();
         };
+        var step = Hint($"Reading both files, comparing them and asking {_model} to name what it found. Nothing is saved yet.");
         _page.Content = Stack(
             Heading($"{_profile.Name} is learning…"),
-            Hint($"Reading both files, comparing them and asking {_model} to name what it found. Nothing is saved yet."),
+            step,
             new ProgressBar { IsIndeterminate = true, Margin = new Thickness(0, 8) },
             Buttons(cancel));
 
         try
         {
             var analysis = await AnalyzeAsync(cts.Token);
-            _flow = await TeachingFlow.LearnAsync(analysis, _provider, _model, cts.Token);
+            var frames = screenshots.Count == 0 ? null : await Task.Run(() => DemonstrationFrame.FromFiles(screenshots), cts.Token);
+            var progress = new Progress<(int Batch, int Batches)>(p =>
+                step.Text = $"{_model} is reading your screenshots ({p.Batch} of {p.Batches}). Then it names what Litos found in the files.");
+            _flow = await TeachingFlow.LearnAsync(analysis, _provider, _model, frames, cts.Token, progress);
             ShowReviewPage();
+        }
+        catch (IOException)
+        {
+            ShowPickPage("One of the screenshots couldn't be opened any more. Remove it or add it again.");
         }
         catch (OfficeFileException ex)
         {
@@ -224,7 +304,7 @@ public sealed class TeachBuzzyWindow : Window
             // Cancelled or timed out: nothing was kept, back to the files.
             ShowPickPage(stoppedByUser
                 ? "Learning was stopped. Nothing was saved."
-                : "Learning took longer than two minutes and was stopped. Nothing was saved; try again.");
+                : $"Learning took longer than {limit.TotalMinutes:0} minutes and was stopped. Nothing was saved; try again.");
         }
         finally
         {
@@ -297,6 +377,19 @@ public sealed class TeachBuzzyWindow : Window
             page.Children.Add(NameBox(flow, TeachingName.OutputSheet, "Sheet name in the report", Refresh, null));
         page.Children.Add(NameBox(flow, TeachingName.FileNamePattern, "Report file name ({date}, {period} and {input} are filled in)", Refresh, null));
 
+        if (flow.Evidence is { } evidence)
+        {
+            page.Children.Add(Section($"What {_profile.Name} saw in your screenshots"));
+            if (!evidence.HasContent)
+                page.Children.Add(Hint("Nothing useful: see the notes below."));
+            page.Children.Add(Bullets(evidence.Observations
+                .Select(o => $"{(o.Certainty == ObservationCertainty.Observed ? "Seen" : "Guessed")} in {string.Join(", ", o.FrameIds)}: {o.Evidence}")
+                .ToList(), null));
+            if (evidence.Unknowns.Count > 0)
+                page.Children.Add(Bullets(evidence.Unknowns.Select(u => "Not visible: " + u).ToList(), Dim));
+            page.Children.Add(Hint("Kept with the skill as text. The screenshots themselves aren't kept."));
+        }
+
         if (flow.Draft.Assumptions.Count > 0)
         {
             page.Children.Add(Section("Assumptions"));
@@ -329,8 +422,11 @@ public sealed class TeachBuzzyWindow : Window
                 FontWeight = FontWeight.SemiBold,
             },
             new TextBlock { Text = question.Text, TextWrapping = TextWrapping.Wrap });
+        if (question.Seen is { Length: > 0 } seen)
+            options.Children.Add(new TextBlock { Text = "From your screenshots: " + seen, Foreground = Attention, FontSize = 12, TextWrapping = TextWrapping.Wrap });
         foreach (var option in question.Options)
         {
+            var suggested = !question.Answered && option.Id == question.SuggestedId;
             var radio = new RadioButton
             {
                 GroupName = question.SlotId,
@@ -339,7 +435,7 @@ public sealed class TeachBuzzyWindow : Window
                 {
                     Children =
                     {
-                        new TextBlock { Text = option.Description, TextWrapping = TextWrapping.Wrap },
+                        new TextBlock { Text = option.Description + (suggested ? "   (suggested)" : ""), TextWrapping = TextWrapping.Wrap },
                         new TextBlock { Text = option.Evidence, Foreground = Dim, FontSize = 11, TextWrapping = TextWrapping.Wrap },
                     },
                 },
@@ -568,6 +664,17 @@ public sealed class TeachBuzzyWindow : Window
                 : [workbook],
         });
         return files.Count == 0 ? null : files[0].TryGetLocalPath();
+    }
+
+    private async Task<IReadOnlyList<string>> PickScreenshotsAsync()
+    {
+        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose screenshots of the steps you took",
+            AllowMultiple = true,
+            FileTypeFilter = [new FilePickerFileType("Screenshots") { Patterns = ["*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp"] }],
+        });
+        return [.. files.Select(f => f.TryGetLocalPath()).OfType<string>()];
     }
 
     private static string FileLine(string role, string fileName, string sheet, Litos.Office.Data.Table table, bool word = false) =>

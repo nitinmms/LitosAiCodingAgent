@@ -1,5 +1,6 @@
 using System.Globalization;
 using Litos.Agent.Providers;
+using Litos.Gui.Buzzies.Learning.Watching;
 using Litos.Gui.Buzzies.Workflows;
 using Litos.Office;
 using Litos.Office.Exec;
@@ -35,8 +36,11 @@ public enum TeachingState
 public enum TeachingName { SkillName, OutputSheet, FileNamePattern }
 
 /// <summary>A question the user has to answer, phrased by the model if it wrote one for this
-/// decision, with the options Litos computed for it.</summary>
-public sealed record TeachingQuestion(string SlotId, string Text, IReadOnlyList<Candidate> Options, string? Answer)
+/// decision, with the options Litos computed for it. <paramref name="SuggestedId"/> is the option
+/// preselected for the user to confirm, and <paramref name="Seen"/> what a screenshot showed about
+/// it (Watching design §2 decision 7): neither ever answers the question.</summary>
+public sealed record TeachingQuestion(string SlotId, string Text, IReadOnlyList<Candidate> Options, string? Answer,
+    string SuggestedId = "", string? Seen = null)
 {
     public bool Answered => Answer is not null;
 }
@@ -65,11 +69,12 @@ public sealed class TeachingFlow
     private PlanNames _names;
     private bool _outputChecked;
 
-    private TeachingFlow(LearningAnalysis analysis, LearningDraft draft, string model)
+    private TeachingFlow(LearningAnalysis analysis, LearningDraft draft, string model, DemonstrationEvidence? evidence = null)
     {
         Analysis = analysis;
         Draft = draft;
         Model = model;
+        Evidence = evidence;
         _original = analysis.Candidates;
         _candidates = _original;
         _selection = new Dictionary<string, string>(draft.Selection, StringComparer.Ordinal);
@@ -94,20 +99,37 @@ public sealed class TeachingFlow
     /// <summary>Asks the model for its draft (or uses Litos's own when the files can't be learned
     /// or the model fails) and builds the first plan. Cancellation propagates and leaves nothing
     /// behind: a flow only exists once this returns.</summary>
-    public static async Task<TeachingFlow> LearnAsync(LearningAnalysis analysis, IChatProvider provider, string model, CancellationToken ct)
+    public static Task<TeachingFlow> LearnAsync(LearningAnalysis analysis, IChatProvider provider, string model, CancellationToken ct) =>
+        LearnAsync(analysis, provider, model, null, ct);
+
+    /// <summary>The same, with screenshots of the user doing the task (Watching design §3): the
+    /// Buzzy's model reads them first, and what it saw goes into the learning prompt as evidence.
+    /// Files Litos can't learn send nothing, screenshots included.</summary>
+    public static async Task<TeachingFlow> LearnAsync(LearningAnalysis analysis, IChatProvider provider, string model,
+        IReadOnlyList<DemonstrationFrame>? frames, CancellationToken ct, IProgress<(int Batch, int Batches)>? progress = null)
     {
+        DemonstrationEvidence? evidence = null;
+        if (frames is { Count: > 0 } && analysis.CanLearn)
+        {
+            evidence = await ScreenshotAnalyzer.AnalyzeAsync(frames, provider, model, ct, progress);
+            analysis = analysis with { Prompt = analysis.Prompt.WithObservations(evidence) };
+        }
         var draft = await SkillLearner.DraftAsync(analysis, provider, model, ct);
-        return new TeachingFlow(analysis, draft, model);
+        return new TeachingFlow(analysis, draft, model, evidence);
     }
 
     /// <summary>For tests and for a flow built from a draft already in hand.</summary>
-    public static TeachingFlow From(LearningAnalysis analysis, LearningDraft draft, string model) => new(analysis, draft, model);
+    public static TeachingFlow From(LearningAnalysis analysis, LearningDraft draft, string model, DemonstrationEvidence? evidence = null) =>
+        new(analysis, draft, model, evidence);
 
     public LearningAnalysis Analysis { get; }
 
     public LearningDraft Draft { get; }
 
     public string Model { get; }
+
+    /// <summary>What the screenshots showed; null when learning had none.</summary>
+    public DemonstrationEvidence? Evidence { get; }
 
     /// <summary>The decisions as they stand: the row rule chosen decides which ways of working
     /// out each number are offered.</summary>
@@ -132,6 +154,7 @@ public sealed class TeachingFlow
         .. Analysis.Findings.Select(f => f.Message),
         .. Analysis.Candidates.Notes,
         .. Draft.Warnings,
+        .. Evidence?.Warnings ?? [],
         .. Plan?.Warnings ?? [],
     ];
 
@@ -147,11 +170,19 @@ public sealed class TeachingFlow
     /// <summary>One question per decision the examples leave open. The model's own choice
     /// preselects an option, but only the user can answer.</summary>
     public IReadOnlyList<TeachingQuestion> Questions =>
-        _candidates.Slots.Where(s => s.Ambiguous).Select(slot => new TeachingQuestion(
-            slot.SlotId,
-            Draft.Questions.FirstOrDefault(q => q.SlotId == slot.SlotId)?.Text ?? DefaultQuestion(slot),
-            slot.Options,
-            _answered.Contains(slot.SlotId) ? ChosenId(slot) : null)).ToList();
+        _candidates.Slots.Where(s => s.Ambiguous).Select(slot =>
+        {
+            var drafted = Draft.Questions.FirstOrDefault(q => q.SlotId == slot.SlotId);
+            return new TeachingQuestion(
+                slot.SlotId,
+                drafted?.Text ?? DefaultQuestion(slot),
+                slot.Options,
+                _answered.Contains(slot.SlotId) ? ChosenId(slot) : null,
+                ChosenId(slot),
+                // A "seen" line is about the options the model saw; after another row rule rebuilt
+                // this decision's options it would describe something else, so it is dropped.
+                ReferenceEquals(_candidates, _original) || slot.Kind == SlotKind.Filter ? drafted?.Seen : null);
+        }).ToList();
 
     public bool HasUnansweredQuestions => Questions.Any(q => !q.Answered);
 
@@ -293,7 +324,8 @@ public sealed class TeachingFlow
             Analysis.Prompt.SharedPayload,
             test.TestedAt,
             test.InputSha256,
-            test.Result.Summary);
+            test.Result.Summary,
+            Evidence);
         Saved = store.Save(buzzyId, draft, now);
         return Saved;
     }
