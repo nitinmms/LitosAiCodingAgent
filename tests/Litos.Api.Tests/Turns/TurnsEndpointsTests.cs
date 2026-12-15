@@ -1,3 +1,4 @@
+using Litos.Agent.Streaming;
 using Litos.Api.Turns;
 using Microsoft.AspNetCore.Http;
 
@@ -5,6 +6,24 @@ namespace Litos.Api.Tests.Turns;
 
 public class TurnsEndpointsTests
 {
+    // A thrown exception has a TargetSite (a MethodBase), which System.Text.Json refuses to
+    // serialize; serializing ErrorOccurred generically used to kill the SSE response mid-stream.
+    [Fact]
+    public void SerializeEvent_ErrorFromAThrownException_SendsJustTheMessage()
+    {
+        Exception thrown;
+        try { throw new TimeoutException("stream went quiet"); }
+        catch (Exception ex) { thrown = ex; }
+
+        var json = TurnsEndpoints.SerializeEvent(new ErrorOccurred(thrown));
+
+        Assert.Equal("""{"Exception":{"Message":"stream went quiet"}}""", json);
+    }
+
+    [Fact]
+    public void SerializeEvent_OtherEvents_KeepTheirUsualShape() =>
+        Assert.Equal("""{"Text":"hi"}""", TurnsEndpoints.SerializeEvent(new TextDelta("hi")));
+
     private static IFormFile CreateFormFile(string fileName, long length) =>
         new FormFile(new MemoryStream(new byte[length]), 0, length, "file", fileName);
 

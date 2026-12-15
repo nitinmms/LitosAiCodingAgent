@@ -123,8 +123,18 @@ public static class TurnsEndpoints
         ChannelReader<AgentEvent> events, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
         await foreach (var evt in events.ReadAllAsync(ct))
-            yield return JsonSerializer.Serialize(evt, evt.GetType(), JsonOptions);
+            yield return SerializeEvent(evt);
     }
+
+    // ErrorOccurred carries the raw .NET Exception. Serializing it like every other event throws
+    // NotSupportedException on properties System.Text.Json can't handle (Exception.TargetSite, a
+    // MethodBase) and kills the SSE response mid-stream, so a reportable error (e.g. AgentLoop's
+    // stream-idle timeout) reaches the client as a broken connection. Only the message is sent,
+    // the same shape Litos.Hosting's TurnsEndpoints.SerializeEvent uses.
+    internal static string SerializeEvent(AgentEvent evt) =>
+        evt is ErrorOccurred error
+            ? JsonSerializer.Serialize(new { Exception = new { error.Exception.Message } }, JsonOptions)
+            : JsonSerializer.Serialize(evt, evt.GetType(), JsonOptions);
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
 }

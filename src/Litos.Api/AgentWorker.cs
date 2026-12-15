@@ -348,6 +348,15 @@ public sealed class AgentWorker : BackgroundService
             // Either a host shutdown or the request disconnecting — nothing further to report to
             // a writer that (per the disconnect case) nobody is reading from anymore.
         }
+        catch (Exception ex)
+        {
+            // Anything else that escapes outside AgentLoop's own stream handling — a model that
+            // could not be resolved, a transcript that failed to load, a compaction that threw.
+            // AgentLoop reports a failed model call as ErrorOccurred itself; without this, these
+            // would end the stream silently, indistinguishable from a turn with nothing to say.
+            // Mirrors Litos.Hosting's AgentWorker.RunTurnCoreAsync.
+            events.TryWrite(new ErrorOccurred(ex));
+        }
         finally
         {
             // Release the session before ending the stream, so a reader that sees the stream end

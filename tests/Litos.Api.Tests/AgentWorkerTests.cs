@@ -396,8 +396,9 @@ public class AgentWorkerTests
 
     // Regression: model resolution ran before the turn's try/finally, so a failing ListModelsAsync
     // never completed the event stream (readers hung forever) and never released the session.
+    // The failure is now also reported as ErrorOccurred instead of ending the stream silently.
     [Fact]
-    public async Task StartOrSteerTurn_ModelResolutionFails_StreamEndsAndSessionIsReleased()
+    public async Task StartOrSteerTurn_ModelResolutionFails_ReportsTheError_StreamEnds_SessionReleased()
     {
         var loopFactory = new AgentLoopFactory(
             new FakeTranscriptStore(), new ContextAccountant(),
@@ -409,9 +410,11 @@ public class AgentWorkerTests
             new SingleProviderFactory(new SynchronousChatProvider(modelListFails: true)), loopFactory, new ToolRegistryFactory([], []), new FakeTranscriptStore(), config);
 
         var events = worker.StartOrSteerTurn(SessionOwner.Local, "session-1", [new TextBlock("hi")], CancellationToken.None, out _);
-        await DrainAsync(events!).WaitAsync(TimeSpan.FromSeconds(5));
+        var received = await DrainAsync(events!).WaitAsync(TimeSpan.FromSeconds(5));
 
-        await WaitUntilAsync(() => !worker.IsTurnActiveFor(SessionOwner.Local, "session-1"));
+        var error = Assert.IsType<ErrorOccurred>(Assert.Single(received));
+        Assert.Equal("network down", error.Exception.Message);
+        Assert.False(worker.IsTurnActiveFor(SessionOwner.Local, "session-1"));
     }
 
     private static async Task<List<AgentEvent>> DrainAsync(System.Threading.Channels.ChannelReader<AgentEvent> reader)
