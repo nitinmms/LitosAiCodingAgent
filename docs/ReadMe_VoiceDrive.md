@@ -1,6 +1,6 @@
 # Litos Voice Drive — talk to Litos from the car
 
-**Status:** design only, 2026-12-14. Nothing built yet.
+**Status:** design 2026-12-14. Steps 1 (AWS) and 2 (contracts + bridge) built and live-checked 2026-12-15 (§13); phone app not started.
 **Builds on:** Litos.Api's channel bridge pattern (`IChannelBridge`, `TelegramBridge`), `AgentWorker`.
 
 ## 1. Goal
@@ -78,7 +78,7 @@ All messages are JSON with `"v": 1`.
 | type | Sent when | Phone does |
 |---|---|---|
 | `ack` | Bridge picked up the request | Stops the "not answering" timer, plays a short thinking tone |
-| `tool` | `ToolCallStarted` | Speaks the short line in `text`, e.g. "Let me run the numbers on that spreadsheet." At most one per 5 s. |
+| `tool` | `ToolCallStarted`, only when the model didn't just say what it's doing itself | Speaks the short line in `text`, e.g. "Let me work that out." At most one per 5 s; the model's own narration counts toward that gap. |
 | `say` | A sentence of the reply is complete | Queues it for text-to-speech |
 | `done` | Turn finished | Goes back to listening after the last `say` is spoken |
 | `error` | Turn failed or was refused | Speaks `text` (already user-friendly), goes back to listening |
@@ -144,23 +144,27 @@ read at startup (`TELEGRAM_BOT_TOKEN`; bridge only registered when present), an 
 
 | Telegram | Voice |
 |---|---|
-| `TELEGRAM_BOT_TOKEN` in `.env` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` (the `litos-voice-pc` user) in `.env`; bridge registered only when present |
-| `TelegramConfig` / `TelegramConfigStore` → `/data/telegram.json` | `VoiceConfig` / `VoiceConfigStore` → `/data/voice.json`: `Enabled`, queue URLs, paired devices, `ToolPermissions`, voice model |
+| `TELEGRAM_BOT_TOKEN` in `.env` | `LITOS_VOICE_AWS_ACCESS_KEY_ID` + `LITOS_VOICE_AWS_SECRET_ACCESS_KEY` (the `litos-voice-pc` user) in `.env`, or `LITOS_VOICE_AWS_PROFILE` outside Docker; bridge registered only when present. The usual `AWS_*` variables are **ignored** (`VoiceAwsCredentials`): the first live run found this PC's environment already held a broader Bedrock user's key, which the SDK's default chain prefers over `AWS_PROFILE`. The region is read from the queue URLs. |
+| `TelegramConfig` / `TelegramConfigStore` → `/data/telegram.json` | `VoiceConfig` / `VoiceConfigStore` → `/data/voice.json`: `Enabled`, queue URLs, paired devices, `ToolPermissions` |
 | `TelegramSetup.razor` | `VoiceSetup.razor`: Enabled toggle, queue URLs, "Test queues" button, tool permissions, paired phones, pairing QR |
-| `TelegramPairing` (QR links a chat) | `VoicePairing`: the page shows a QR with region, queue URLs and a new `deviceId`; the admin may paste the phone user's key so it goes into the QR too (used to draw the QR, never saved). The app scans it, so nothing is typed on the phone. Requests from unknown `deviceId`s are dropped. |
+| `TelegramPairing` (QR links a chat) | `SqsBridge.CreatePairing`: the page shows a QR (`VoicePairingPayload` JSON) with the queue URLs and a new `deviceId`; the admin may paste the phone user's key so it goes into the QR too (used to draw the QR, never saved). The app scans it, so nothing is typed on the phone. Requests from unknown `deviceId`s are dropped. |
 | `TelegramGatingApprovalGate` (Deny/Ask/Full per tool) | `VoiceGatingApprovalGate` with the same Deny/Ask/Full model (§8) |
 | Restarted at boot if Enabled | Same |
 
-New folder `src/Litos.Api/Channels/Sqs/`, modelled on `Channels/Telegram/`:
+Built in `src/Litos.Api/Channels/Voice/` (namespace `Litos.Api.Channels.Voice`), modelled on `Channels/Telegram/`:
 
 | Class | Job |
 |---|---|
-| `VoiceConfig`, `VoiceConfigStore`, `VoicePairing` | As in the table above |
+| `VoiceConfig`, `VoiceConfigStore`, `VoiceAwsCredentials` | As in the table above |
+| `IVoiceQueue`, `SqsVoiceQueue` | The two queues behind a small interface, so the bridge and driver are tested against an in-memory fake |
+| `VoiceRequestFilter` | Accept / Malformed / WrongVersion / UnknownDevice / Stale (older than 60 s, or more than 60 s in the future) |
 | `SqsBridge : IChannelBridge` | Long-polls the request queue (20 s), drops stale messages and unknown devices, deletes each request **as soon as it is accepted** (a long turn would outlast the visibility timeout and run twice), hands it to the driver. Registered next to `TelegramBridge` in `Program.cs`. |
-| `SqsVoiceDriver` | Sends `ack`, calls `AgentWorker.StartOrSteerTurn` inside `ChannelContext.RunAsAsync("voice", deviceId, …)` with a per-turn `CancellationTokenSource` (so `cancel` works and the phone's connection never matters), and reads the event stream. |
+| `VoiceSessionDriver` | Sends `ack`, calls `AgentWorker.StartOrSteerTurn` (owner `voice`) inside `ChannelContext.RunAsAsync("voice", deviceId, …)` with a per-turn `CancellationTokenSource` (so `cancel` works and the phone's connection never matters), then streams replies in the background so the receive loop stays free for a `cancel`. A `turn` that steers into the running turn moves the answer to the new turn id. A turn that says nothing gets "Sorry, I couldn't get an answer just now." before `done`. |
+| `VoiceReplyComposer` | Events → replies: `CodeFenceStripper` → `SentenceChunker` → `SpeakableText`, tool lines, a fixed error line (internals never spoken) |
 | `SentenceChunker` | Collects `TextDelta`s; emits a sentence at `. ? !` + whitespace or a line break, at least ~20 characters, or after 1.5 s without a boundary. |
-| `SpeakableText` | Strips markdown; replaces code blocks with "I've put the details in the conversation log"; shortens URLs to their site name; leaves numbers to the TTS engine. |
-| `ToolLines` | Maps `ToolCallStarted` to a spoken line (e.g. `shell` → "Let me work that out."), building on `ToolCallSummary`. |
+| `SpeakableText`, `CodeFenceStripper` | Strips markdown (headings, bullets, emphasis, rules, tables → comma lists); replaces the first code block of a turn with "I've put the details in the conversation log" (later ones vanish); shortens URLs to their site name; leaves numbers to the TTS engine. |
+| `ToolLines` | Maps a tool name to a spoken line (e.g. `shell` → "Let me work that out.") |
+| `VoiceSystemPromptProvider` | Decorator over the normal system prompt: adds the voice guidelines (§8) on voice turns only |
 | `VoiceGatingApprovalGate` | See §8. |
 
 Phone-shaped behaviour (sentence size, speakable text) lives on the PC so there is one place to tune
@@ -178,8 +182,10 @@ it and the phone stays simple.
 
 ### Model
 
-A fast model for voice sessions (e.g. `claude-haiku-5-5`), set separately from the PC's normal model,
-because time to first sentence matters more than depth in a car.
+Not built: voice turns use the PC's normal model, because `AgentWorker` has one global model and a
+per-turn override needs its own change (model, context length and compaction all follow it). The
+live check ran on the PC's default (`deepseek/deepseek-v4.1-flash-1017` via OpenRouter): first spoken
+words after 3–8 s. A separate fast voice model stays an open question (§15).
 
 ### Tools and approvals (`VoiceGatingApprovalGate`)
 
@@ -190,21 +196,21 @@ reach a gate, as with Telegram.
 | Tool | MVP default | Notes |
 |---|---|---|
 | `shell`, `write_file`, `edit_file` | Full | **The container is the boundary:** only the mounted folder is visible. Needed for calculations. |
-| MCP tools | Deny ("That isn't available by voice yet.") | — |
-| Any tool set to Ask | Treated as Deny in the MVP | Later: spoken "Shall I? Yes or no." resolved through `PendingApprovalStore`, the same store Telegram's Approve/Deny buttons use |
+| MCP tools, `send_file`, anything not listed | Deny | The model is told the tool was refused and says so |
+| Any tool set to Ask | Treated as Deny in the MVP | The Voice page offers only Deny/Full. Later: spoken "Shall I? Yes or no." resolved through `PendingApprovalStore`, the same store Telegram's Approve/Deny buttons use |
 
-`Program.cs` currently wraps the Telegram gate in `McpAwareApprovalGate`; it needs a small
-dispatcher that picks the Telegram or voice gate by `ChannelContext.Current`.
+As built, `VoiceGatingApprovalGate` wraps the whole existing chain (`McpAwareApprovalGate` around the
+Telegram or auto gate): on a voice turn `voice.json` alone decides; every other turn passes through unchanged.
 
 ## 9. Projects
 
 | Project | Target | Contents |
 |---|---|---|
 | `src/Litos.VoiceDrive.Contracts` | `net10.0` | Message records (§5), JSON options, protocol version |
-| `src/Litos.Api/Channels/Sqs/` | existing | §7 |
+| `src/Litos.Api/Channels/Voice/` + `Components/Pages/VoiceSetup.razor` (`/voice`) | existing | §7 |
 | `src/Litos.VoiceDrive` | `net10.0-android` | MAUI Blazor Hybrid app (§6) |
-| `src/Litos.VoiceDrive.Cli` | `net10.0` | Console stand-in for the phone: type a line, see `ack`/`tool`/`say`/`done`. Used to build and test §7 without a phone or car. |
-| `tests/Litos.Api.Tests` (Sqs) | existing | `SentenceChunker`, `SpeakableText`, stale-drop, unknown-device drop, accept-then-delete, cancel, `VoiceGatingApprovalGate`, `VoiceConfigStore` load/save, contract round-trips |
+| `src/Litos.VoiceDrive.Cli` | `net10.0` | Console stand-in for the phone: `--profile litos-phone --requests <url> --replies <url> --device <id>`, then type a line (or `--say "…"` for one scripted turn); prints `ack`/`tool`/`say`/`done` with timings. Reads only the named AWS profile, never ambient `AWS_*` variables. |
+| `tests/Litos.Api.Tests/Channels/Voice/` (namespace `…Channels.VoiceDrive`: `…Channels.Voice` clashes with Telegram.Bot's `Voice` type in the Telegram tests) | existing | Chunker, speakable text, code fences, composer, contracts, filter, config store, gate, prompt decorator, credentials, and bridge + driver end to end over a real `AgentWorker` with a scripted provider and `FakeVoiceQueue` |
 
 ## 10. AWS setup
 
@@ -233,15 +239,16 @@ Server-side encryption (SSE-SQS) on. No dead-letter queue in the MVP.
 }
 ```
 
-`litos-voice-pc`: the same with the two queues swapped.
+`litos-voice-pc`: the same with the two queues swapped, plus `sqs:GetQueueAttributes` on both (the Voice page's "Test queues" button).
 
 **Cost:** an idle phone polling every 20 s makes about 180 requests an hour; a day of driving stays
 far inside the SQS free tier of 1 million requests a month.
 
 ## 11. PC setup
 
-- Litos.Api container with `--restart unless-stopped`, the `litos-voice-pc` AWS key in its `.env`
-  (everything else is set on `VoiceSetup.razor`), and **only**
+- Litos.Api container with `--restart unless-stopped`, the `litos-voice-pc` key in its `.env` as
+  `LITOS_VOICE_AWS_ACCESS_KEY_ID` / `LITOS_VOICE_AWS_SECRET_ACCESS_KEY` (everything else is set on the
+  `/voice` page), and **only**
   the folder the agent should work on mounted at `/workspace` (e.g. a dedicated `LitosVoice` folder).
 - Docker Desktop starts at sign-in; Windows power settings keep the PC awake.
 - Office/Buzzies are not available by voice: they need Windows COM and the agent is in a Linux container.
@@ -263,11 +270,40 @@ far inside the SQS free tier of 1 million requests a month.
 |---|---|---|
 | **0. Car audio spike** | Throwaway MAUI app on the user's phone, in the user's car | (a) `SpeechRecognizer` hears the **car** microphone in hands-free mode; (b) steering-wheel button reaches `MediaSession` while hands-free audio is active; (c) listen/speak loop survives 20 min with the screen locked |
 | 1. AWS | Queues + IAM users (§10) | `aws sqs send-message` / `receive-message` work with each user's key. **Done 2026-12-15** (`us-east-1`, policies use `*` for region/account): ping and ack round trip passed; phone reading requests, phone sending replies, PC sending requests, PC reading replies, `list-queues` and S3 all refused; queue settings match §10. |
-| 2. Contracts + bridge | §5, §7, §8 with unit tests; `VoiceSetup.razor`; `Litos.VoiceDrive.Cli` | From the CLI: "what's the total of column B in sales.xlsx" gets a correct spoken-style answer; `cancel` stops a long turn; a request older than 60 s is dropped |
+| 2. Contracts + bridge | §5, §7, §8 with unit tests; `VoiceSetup.razor`; `Litos.VoiceDrive.Cli` | From the CLI: "what's the total of column B in sales.xlsx" gets a correct spoken-style answer; `cancel` stops a long turn; a request older than 60 s is dropped. **Done 2026-12-15**, see §13.1. |
 | 3. Phone app | §6 | Full loop on the phone at a desk, Bluetooth speaker standing in for the car |
 | 4. Drive test | Real commute | One calculation on a mounted file, one web question, one deliberate dead zone; log time from end of speech to first spoken word |
 
 Step 0 is the only real feasibility risk; steps 1–2 can run in parallel with it.
+
+### 13.1 Step 2 live check (2026-12-15)
+
+Litos.Api from source on this PC (throwaway Postgres container, isolated `LITOS_STATE_DIR`, workspace =
+a scratch folder with a 6-row `sales.csv`), talking through the real `us-east-1` queues to
+`Litos.VoiceDrive.Cli` with the `litos-phone` profile. Model: the PC's default, deepseek-v4.1-flash.
+
+| Ask | Heard | Correct | Timings (from send success) |
+|---|---|---|---|
+| March revenue across both regions | "March total is two thousand six hundred - fourteen seventy-five North plus eleven twenty-five South." "Want the full quarter too?" | yes (2,600) | ack 0.9 s, first words 4.4 s, done 6.1 s |
+| Script: South average per month (shell + write_file under voice Full) | "South averages about one thousand and twenty-eight per month…" | yes (1,028.33) | ack 0.8 s, first words 3.2 s, done 20.7 s |
+| Highest month (after the tool-line fix) | "March, at two thousand six hundred total across both regions." | yes | ack 3.3 s (first poll after a restart), done 9.9 s |
+| "Delete sales.csv." from an unpaired device id | nothing (no ack); bridge logged `UnknownDevice` | file still there | — |
+
+`cancel`, stale requests, steering and reply-send failures are covered by `SqsBridgeTests` (fake queue,
+real `AgentWorker`), not by the live run. `/voice` was not clicked through; the live run seeded `voice.json` directly.
+
+Found and fixed during step 2:
+
+1. **Ambient AWS keys** (see §7 table): bridge and CLI now read only their own key.
+2. **Redundant tool lines** ("Let me check the file." then "Let me look at that file."): a tool line is
+   skipped when the model has just said what it's doing.
+3. **`AgentWorker` (all channels): a session could stay "active" forever.** `StartOrSteerTurn` re-registered
+   the turn after starting it; a turn that finished first had already removed itself, so every later
+   message was steered into nothing. Now only re-registered while still the same turn.
+4. **`AgentWorker` (all channels): a failed model lookup hung the turn.** `EnsureModelResolvedAsync` ran
+   before the turn's `try/finally`; if `ListModelsAsync` threw (a network blip), the event stream never
+   completed and the session was never released. Now inside the `try`. Both have regression tests that
+   fail on the old code.
 
 ## 14. Not in the MVP
 
@@ -279,5 +315,5 @@ from the phone (would go through S3), neural/cloud TTS, more than one phone or u
 
 1. Phone model and Android version, and the car (for the step 0 spike).
 2. Which folder to mount as `/workspace` for voice.
-3. Voice model: `claude-haiku-5-5`, or something else?
+3. A separate, faster voice model (needs a per-turn model override in `AgentWorker`, §8), or keep the PC's model?
 4. Is call-quality audio in the car acceptable, or should replies play over media audio (A2DP) with the phone's own mic?

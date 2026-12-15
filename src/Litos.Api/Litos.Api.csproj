@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Litos.Host\Litos.Host.csproj" />
     <ProjectReference Include="..\Litos.Tools.Mcp\Litos.Tools.Mcp.csproj" />
+    <ProjectReference Include="..\Litos.VoiceDrive.Contracts\Litos.VoiceDrive.Contracts.csproj" />
   </ItemGroup>
 
   <!--
@@ -23,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="AWSSDK.SQS" Version="4.1.0.7" />
     <PackageReference Include="OpenAI" Version="2.12.0" />
     <PackageReference Include="QRCoder" Version="1.8.0" />
     <PackageReference Include="Telegram.Bot" Version="22.10.2.1" />

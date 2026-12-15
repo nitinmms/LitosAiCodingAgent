@@ -1,0 +1,296 @@
+@page "/voice"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize]
+@rendermode InteractiveServer
+@inject IServiceProvider Services
+@using Litos.Api.Channels.Voice
+@using Litos.Tools.Shell
+
+<h1>Voice</h1>
+<p class="section-hint">
+    Talk to Litos from the car (docs/ReadMe_VoiceDrive.md). The phone app sends what you say through
+    two AWS SQS queues; this PC answers. Nothing on this PC is reachable from the internet.
+</p>
+
+@if (_bridge is null || _store is null)
+{
+    <p class="section-hint">
+        No AWS key configured. Set <code>LITOS_VOICE_AWS_ACCESS_KEY_ID</code> and
+        <code>LITOS_VOICE_AWS_SECRET_ACCESS_KEY</code> (the <code>litos-voice-pc</code> IAM user) in the
+        container's <code>.env</code>, or <code>LITOS_VOICE_AWS_PROFILE</code> when running outside
+        Docker, then restart to enable the voice bridge. The usual <code>AWS_*</code> variables are
+        deliberately ignored, so a broader key already on this PC is never used for voice.
+    </p>
+}
+else
+{
+    <section class="settings-section">
+        <h2>Queues</h2>
+        <p class="section-hint">The two FIFO queues' URLs. The region is read from them.</p>
+
+        <div class="field-row">
+            <div>
+                <label for="voice-requests">Requests queue (phone → PC)</label>
+                <input id="voice-requests" @bind="_requestQueueUrl" autocomplete="off"
+                       placeholder="https://sqs.us-east-1.amazonaws.com/123456789012/litos-voice-requests.fifo" />
+            </div>
+            <div>
+                <label for="voice-replies">Replies queue (PC → phone)</label>
+                <input id="voice-replies" @bind="_replyQueueUrl" autocomplete="off"
+                       placeholder="https://sqs.us-east-1.amazonaws.com/123456789012/litos-voice-replies.fifo" />
+            </div>
+        </div>
+
+        <div class="field-row">
+            <button class="primary" @onclick="SaveQueues" disabled="@_busy">Save</button>
+            <button @onclick="TestQueuesAsync" disabled="@(_busy || !_config.QueuesConfigured)">Test queues</button>
+        </div>
+        @if (_queueMessage is not null)
+        {
+            <p class="inline-notice">@_queueMessage</p>
+        }
+    </section>
+
+    <section class="settings-section">
+        <h2>Bridge</h2>
+        <p class="section-hint">Off by default. While on, this PC checks the requests queue every 20 seconds.</p>
+
+        <div class="field-row">
+            <span class="badge @(_config.Enabled ? "success" : "idle")">@(_config.Enabled ? "Enabled" : "Disabled")</span>
+            <button class="@(_config.Enabled ? "deny" : "approve")" @onclick="ToggleEnabledAsync"
+                    disabled="@(_busy || (!_config.Enabled && !_config.QueuesConfigured))">
+                @(_config.Enabled ? "Disable" : "Enable")
+            </button>
+        </div>
+        @if (!_config.QueuesConfigured)
+        {
+            <p class="inline-notice">Save both queue URLs before enabling.</p>
+        }
+    </section>
+
+    <section class="settings-section">
+        <h2>Pair a phone</h2>
+        <p class="section-hint">
+            The Voice Drive app scans this code to get the queues and its device id. Paste the
+            <code>litos-voice-phone</code> key too and it goes into the code, so nothing has to be typed
+            on the phone. The key is only put into the code; it is not saved on this PC.
+        </p>
+
+        <div class="field-row">
+            <div>
+                <label for="voice-device-name">Phone name</label>
+                <input id="voice-device-name" @bind="_deviceName" placeholder="e.g. Pixel" autocomplete="off" />
+            </div>
+            <div>
+                <label for="voice-key-id">Phone access key ID (optional)</label>
+                <input id="voice-key-id" @bind="_phoneKeyId" autocomplete="off" />
+            </div>
+            <div>
+                <label for="voice-key-secret">Phone secret access key (optional)</label>
+                <input id="voice-key-secret" type="password" @bind="_phoneSecret" autocomplete="off" />
+            </div>
+        </div>
+
+        <button class="primary" @onclick="CreatePairing" disabled="@(_busy || !_config.QueuesConfigured)">Create pairing code</button>
+
+        @if (_pairingQrDataUri is not null)
+        {
+            <div class="field-row">
+                <img src="@_pairingQrDataUri" alt="Pairing QR code" width="260" height="260" />
+                <div>
+                    <p>Paired <strong>@_pairedName</strong>. Scan this with the Voice Drive app.</p>
+                    @if (_pairingHasKey)
+                    {
+                        <p class="inline-notice">This code contains the phone's AWS key. Close or leave this page once it is scanned.</p>
+                    }
+                    <button @onclick="ClearPairing">Hide code</button>
+                </div>
+            </div>
+        }
+    </section>
+
+    <section class="settings-section">
+        <h2>Paired phones</h2>
+        @if (_config.Devices.Count == 0)
+        {
+            <p class="empty-state">No phones paired yet.</p>
+        }
+        else
+        {
+            <div class="key-list">
+                @foreach (var device in _config.Devices)
+                {
+                    <div class="key-row">
+                        <span>@device.Name</span>
+                        <span class="section-hint">paired @device.PairedAt.ToLocalTime().ToString("g")</span>
+                        <button class="deny" @onclick="() => Unpair(device.DeviceId)">Remove</button>
+                    </div>
+                }
+            </div>
+        }
+    </section>
+
+    <section class="settings-section">
+        <h2>Tool access</h2>
+        <p class="section-hint">
+            For voice turns only. Read-only tools (read/search/list, web search) are always available.
+            <strong>Full</strong> runs the tool with no prompt; <strong>Deny</strong> blocks it. There is
+            no spoken Ask yet, so MCP tools are not available by voice. Only the folder mounted into the
+            container is reachable.
+        </p>
+
+        <div class="key-list">
+            <div class="key-row">
+                <label>Shell (needed for calculations)</label>
+                @RenderPermissionButtons(_config.PermissionFor("shell"), p => SetToolPermission(p, "shell"))
+            </div>
+            <div class="key-row">
+                <label>Edit files (write_file + edit_file)</label>
+                @RenderPermissionButtons(_config.PermissionFor("write_file"), p => SetToolPermission(p, "write_file", "edit_file"))
+            </div>
+        </div>
+    </section>
+}
+
+@code {
+    private SqsBridge? _bridge;
+    private VoiceConfigStore? _store;
+    private IVoiceQueue? _queue;
+    private VoiceConfig _config = VoiceConfig.Empty;
+    private string? _requestQueueUrl;
+    private string? _replyQueueUrl;
+    private string? _queueMessage;
+    private string? _deviceName;
+    private string? _phoneKeyId;
+    private string? _phoneSecret;
+    private string? _pairingQrDataUri;
+    private string? _pairedName;
+    private bool _pairingHasKey;
+    private bool _busy;
+
+    protected override void OnInitialized()
+    {
+        _bridge = Services.GetService(typeof(SqsBridge)) as SqsBridge;
+        _store = Services.GetService(typeof(VoiceConfigStore)) as VoiceConfigStore;
+        _queue = Services.GetService(typeof(IVoiceQueue)) as IVoiceQueue;
+        if (_store is not null)
+        {
+            _config = _store.Current;
+            _requestQueueUrl = _config.RequestQueueUrl;
+            _replyQueueUrl = _config.ReplyQueueUrl;
+        }
+    }
+
+    private void SaveQueues()
+    {
+        if (_store is null)
+            return;
+
+        _store.Update(cfg => cfg with { RequestQueueUrl = _requestQueueUrl?.Trim(), ReplyQueueUrl = _replyQueueUrl?.Trim() });
+        _config = _store.Current;
+        _queueMessage = _config.QueuesConfigured
+            ? "Saved."
+            : "Saved, but these don't look like SQS queue URLs (https://sqs.<region>.amazonaws.com/<account>/<name>.fifo).";
+    }
+
+    private async Task TestQueuesAsync()
+    {
+        if (_queue is null)
+            return;
+
+        _busy = true;
+        try
+        {
+            _queueMessage = await _queue.TestAsync(CancellationToken.None) ?? "Both queues are reachable with this PC's key.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ToggleEnabledAsync()
+    {
+        if (_bridge is null || _store is null)
+            return;
+
+        _busy = true;
+        try
+        {
+            var enabling = !_config.Enabled;
+            if (enabling)
+                await _bridge.StartAsync(CancellationToken.None);
+            else
+                await _bridge.StopAsync(CancellationToken.None);
+
+            _store.Update(cfg => cfg with { Enabled = enabling });
+            _config = _store.Current;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void CreatePairing()
+    {
+        if (_bridge is null || _store is null)
+            return;
+
+        var pairing = _bridge.CreatePairing(_deviceName ?? "", _phoneKeyId, _phoneSecret);
+        _pairingQrDataUri = $"data:image/png;base64,{Convert.ToBase64String(pairing.QrPng)}";
+        _pairedName = pairing.Device.Name;
+        _pairingHasKey = !string.IsNullOrWhiteSpace(_phoneKeyId) && !string.IsNullOrWhiteSpace(_phoneSecret);
+        _phoneKeyId = null;
+        _phoneSecret = null;
+        _deviceName = null;
+        _config = _store.Current;
+    }
+
+    private void ClearPairing()
+    {
+        _pairingQrDataUri = null;
+        _pairedName = null;
+        _pairingHasKey = false;
+    }
+
+    private void Unpair(string deviceId)
+    {
+        if (_store is null)
+            return;
+
+        _store.Update(cfg => cfg with { Devices = [.. cfg.Devices.Where(d => d.DeviceId != deviceId)] });
+        _config = _store.Current;
+    }
+
+    private void SetToolPermission(ToolPermission permission, params string[] tools)
+    {
+        if (_store is null)
+            return;
+
+        _store.Update(cfg =>
+        {
+            var permissions = new Dictionary<string, ToolPermission>(cfg.ToolPermissions);
+            foreach (var tool in tools)
+                permissions[tool] = permission;
+            return cfg with { ToolPermissions = permissions };
+        });
+        _config = _store.Current;
+    }
+
+    // Deny/Full only: Ask has no spoken flow yet and would behave as Deny (VoiceGatingApprovalGate).
+    private RenderFragment RenderPermissionButtons(ToolPermission current, Action<ToolPermission> onSelect) => builder =>
+    {
+        var i = 0;
+        builder.OpenElement(i++, "div");
+        builder.AddAttribute(i++, "class", "permission-group");
+        foreach (var (permission, cssClass, label) in new[] { (ToolPermission.Deny, "deny", "Deny"), (ToolPermission.Full, "approve", "Full") })
+        {
+            builder.OpenElement(i++, "button");
+            builder.AddAttribute(i++, "class", current == permission ? cssClass : "");
+            builder.AddAttribute(i++, "onclick", EventCallback.Factory.Create(this, () => onSelect(permission)));
+            builder.AddContent(i++, label);
+            builder.CloseElement();
+        }
+        builder.CloseElement();
+    };
+}

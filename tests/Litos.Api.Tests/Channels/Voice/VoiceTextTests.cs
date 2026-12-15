@@ -1,0 +1,304 @@
+using Litos.Agent.Messages;
+using Litos.Agent.Streaming;
+using Litos.Api.Channels.Voice;
+using Litos.VoiceDrive.Contracts;
+using System.Text.Json;
+
+namespace Litos.Api.Tests.Channels.VoiceDrive;
+
+public class SentenceChunkerTests
+{
+    private DateTimeOffset _now = new(2026, 12, 15, 8, 0, 0, TimeSpan.Zero);
+
+    private SentenceChunker Create() => new(() => _now);
+
+    [Fact]
+    public void Append_EmitsEachCompleteSentence_KeepsTheUnfinishedRest()
+    {
+        var chunker = Create();
+
+        var sentences = chunker.Append("The total for March is 4,200 dollars. April is higher at 5,100 dollars! And May");
+
+        Assert.Equal(["The total for March is 4,200 dollars.", "April is higher at 5,100 dollars!"], sentences);
+        Assert.Equal(["And May"], chunker.Flush());
+    }
+
+    [Fact]
+    public void Append_SentenceSplitAcrossDeltas_EmitsOnceTheBoundaryArrives()
+    {
+        var chunker = Create();
+
+        Assert.Empty(chunker.Append("Your invoice total is "));
+        Assert.Empty(chunker.Append("ninety-two dollars."));
+        Assert.Equal(["Your invoice total is ninety-two dollars."], chunker.Append(" Next"));
+    }
+
+    [Fact]
+    public void Append_ShortSentence_WaitsAndJoinsTheNextOne()
+    {
+        var chunker = Create();
+
+        var sentences = chunker.Append("Sure. I'll check the spreadsheet for you now. ");
+
+        Assert.Equal(["Sure. I'll check the spreadsheet for you now."], sentences);
+    }
+
+    [Fact]
+    public void Append_DecimalPoint_IsNotASentenceBoundary()
+    {
+        var chunker = Create();
+
+        Assert.Empty(chunker.Append("The average comes to 3.75 hours per"));
+    }
+
+    [Fact]
+    public void Append_LineBreak_EndsASentence()
+    {
+        var chunker = Create();
+
+        Assert.Equal(["Here is what I found in the folder"], chunker.Append("Here is what I found in the folder\nMore"));
+    }
+
+    [Fact]
+    public void FlushStale_TextWaitingTooLong_ReleasedUpToTheLastWholeWord()
+    {
+        var chunker = Create();
+        chunker.Append("This is a long sentence that keeps going without any end in sig");
+
+        Assert.Empty(chunker.FlushStale());
+        _now = _now.AddSeconds(2);
+
+        Assert.Equal(["This is a long sentence that keeps going without any end in"], chunker.FlushStale());
+        Assert.Equal(["sig"], chunker.Flush());
+    }
+
+    [Fact]
+    public void Flush_NothingBuffered_ReturnsNothing() => Assert.Empty(Create().Flush());
+}
+
+public class SpeakableTextTests
+{
+    [Theory]
+    [InlineData("**Total:** 4,200 dollars.", "Total: 4,200 dollars.")]
+    [InlineData("## Summary of March", "Summary of March")]
+    [InlineData("- First item is rent.", "First item is rent.")]
+    [InlineData("2. Second item is food.", "Second item is food.")]
+    [InlineData("See [the report](https://example.com/r.pdf) for more.", "See the report for more.")]
+    [InlineData("It's on https://www.bbc.co.uk/news/123 today.", "It's on bbc.co.uk today.")]
+    [InlineData("Run `sum.py` again.", "Run sum.py again.")]
+    [InlineData("This is *really* big.", "This is really big.")]
+    public void Clean_RemovesMarkdownSyntax(string input, string expected) =>
+        Assert.Equal(expected, SpeakableText.Clean(input));
+
+    [Fact]
+    public void Clean_TableRows_BecomeCommaLists_SeparatorDropped()
+    {
+        var text = "| Month | Total |\n|---|---|\n| March | 4200 |";
+
+        Assert.Equal("Month, Total. March, 4200.", SpeakableText.Clean(text));
+    }
+
+    [Fact]
+    public void Clean_OnlyMarkup_ReturnsEmpty() => Assert.Equal("", SpeakableText.Clean("---\n|---|---|"));
+}
+
+public class CodeFenceStripperTests
+{
+    [Fact]
+    public void Feed_CodeBlock_ReplacedByOnePointerToTheLog()
+    {
+        var stripper = new CodeFenceStripper();
+
+        var text = stripper.Feed("Here it is: ```python\nprint(1)\n``` Done.");
+
+        Assert.Equal("Here it is: " + CodeFenceStripper.Placeholder + " Done.", text);
+    }
+
+    [Fact]
+    public void Feed_FenceSplitAcrossDeltas_StillRemoved()
+    {
+        var stripper = new CodeFenceStripper();
+
+        var output = stripper.Feed("Script: `") + stripper.Feed("``x = 1``") + stripper.Feed("` after.") + stripper.Finish();
+
+        Assert.Equal("Script: " + CodeFenceStripper.Placeholder + " after.", output);
+    }
+
+    [Fact]
+    public void Feed_SecondCodeBlock_SaysThePointerOnlyOnce()
+    {
+        var stripper = new CodeFenceStripper();
+
+        var output = stripper.Feed("A ```a``` B ```b``` C");
+
+        Assert.Equal("A " + CodeFenceStripper.Placeholder + " B  C", output);
+    }
+
+    [Fact]
+    public void Finish_InsideAnUnclosedFence_SaysNothingMore()
+    {
+        var stripper = new CodeFenceStripper();
+
+        Assert.Equal("A " + CodeFenceStripper.Placeholder, stripper.Feed("A ```code that never"));
+        Assert.Equal("", stripper.Feed(" closes `"));
+        Assert.Equal("", stripper.Finish());
+    }
+}
+
+public class VoiceReplyComposerTests
+{
+    private DateTimeOffset _now = new(2026, 12, 15, 8, 0, 0, TimeSpan.Zero);
+
+    private VoiceReplyComposer Create() => new(() => _now);
+
+    private static ToolCallStarted Tool(string name) => new("call-1", name);
+
+    private static MessageCompleted Completed() =>
+        new(ChatMessage.Assistant([new TextBlock("x")]), new UsageInfo(1, 1));
+
+    [Fact]
+    public void ModelNarratesBeforeTheTool_NoGenericToolLine()
+    {
+        var composer = Create();
+        var replies = new List<ComposedReply>();
+
+        replies.AddRange(composer.OnEvent(new TextDelta("Let me check that spreadsheet")));
+        replies.AddRange(composer.OnEvent(Tool("shell")));
+        replies.AddRange(composer.OnEvent(new TextDelta("The total is **4,200** dollars.")));
+        replies.AddRange(composer.OnEvent(Completed()));
+
+        Assert.Equal(
+        [
+            new ComposedReply(VoiceReplyTypes.Say, "Let me check that spreadsheet"),
+            new ComposedReply(VoiceReplyTypes.Say, "The total is 4,200 dollars."),
+        ], replies);
+        Assert.True(composer.SaidAnything);
+    }
+
+    [Fact]
+    public void SilentToolCall_GetsTheToolLine_AndNarrationCountsTowardTheGap()
+    {
+        var composer = Create();
+
+        Assert.Equal([new ComposedReply(VoiceReplyTypes.Tool, "Let me work that out.")], composer.OnEvent(Tool("shell")));
+
+        _now = _now.AddSeconds(6);
+        composer.OnEvent(new TextDelta("Now I'll read the totals file"));
+        composer.OnEvent(Tool("read_file")); // narrated: no tool line, but it resets the gap
+        _now = _now.AddSeconds(2);
+
+        Assert.Empty(composer.OnEvent(Tool("shell")));
+    }
+
+    [Fact]
+    public void ToolLines_AtMostOneEveryFiveSeconds()
+    {
+        var composer = Create();
+
+        Assert.Single(composer.OnEvent(Tool("read_file")));
+        _now = _now.AddSeconds(2);
+        Assert.Empty(composer.OnEvent(Tool("shell")));
+        _now = _now.AddSeconds(4);
+        Assert.Equal([new ComposedReply(VoiceReplyTypes.Tool, "Let me work that out.")], composer.OnEvent(Tool("shell")));
+    }
+
+    [Fact]
+    public void Error_SaysTheFixedErrorText()
+    {
+        var composer = Create();
+
+        var replies = composer.OnEvent(new ErrorOccurred(new InvalidOperationException("provider 500 with internals")));
+
+        Assert.Equal([new ComposedReply(VoiceReplyTypes.Error, VoiceReplyComposer.ErrorText)], replies);
+    }
+
+    [Fact]
+    public void Heartbeat_ReleasesALongRunOnSentence()
+    {
+        var composer = Create();
+        Assert.Empty(composer.OnEvent(new TextDelta("This answer is taking a while to reach any full stop at")));
+
+        _now = _now.AddSeconds(2);
+
+        var replies = composer.OnEvent(new StreamHeartbeat());
+        Assert.Equal([new ComposedReply(VoiceReplyTypes.Say, "This answer is taking a while to reach any full stop")], replies);
+    }
+
+    [Fact]
+    public void Finish_SaysWhatIsLeft()
+    {
+        var composer = Create();
+        composer.OnEvent(new TextDelta("Done"));
+
+        Assert.Equal([new ComposedReply(VoiceReplyTypes.Say, "Done")], composer.Finish());
+    }
+
+    [Fact]
+    public void NothingSpeakable_SaidAnythingStaysFalse()
+    {
+        var composer = Create();
+        composer.OnEvent(new TextDelta("```\ncode only\n```"));
+        composer.OnEvent(Completed());
+
+        // The code pointer is speech, so this turn did say something.
+        Assert.True(composer.SaidAnything);
+
+        var silent = Create();
+        silent.OnEvent(new ToolCallResult("c", "read_file", Litos.Agent.Tools.ToolResult.Ok("x")));
+        Assert.Empty(silent.Finish());
+        Assert.False(silent.SaidAnything);
+    }
+}
+
+public class VoiceContractsTests
+{
+    [Fact]
+    public void Request_RoundTripsThroughJson()
+    {
+        var request = VoiceRequest.Turn("dev", "ses", "turn-1", "what's the total", new DateTimeOffset(2026, 12, 15, 8, 0, 0, TimeSpan.Zero));
+
+        var json = VoiceProtocol.Serialize(request);
+
+        Assert.Contains("\"type\":\"turn\"", json);
+        Assert.Equal(request, VoiceProtocol.TryDeserialize<VoiceRequest>(json));
+    }
+
+    [Fact]
+    public void Reply_WithNoText_LeavesTextOutOfTheJson()
+    {
+        var json = VoiceProtocol.Serialize(new VoiceReply(1, VoiceReplyTypes.Ack, "t", 0, null));
+
+        Assert.DoesNotContain("text", json);
+    }
+
+    [Fact]
+    public void DeduplicationIds_TurnUsesItsId_OtherTypesAreDistinct()
+    {
+        var at = DateTimeOffset.UtcNow;
+        Assert.Equal("t1", VoiceRequest.Turn("d", "s", "t1", "x", at).DeduplicationId);
+        Assert.Equal("t1:cancel", VoiceRequest.Cancel("d", "s", "t1", at).DeduplicationId);
+        Assert.Equal("t1:3", new VoiceReply(1, VoiceReplyTypes.Say, "t1", 3, "x").DeduplicationId);
+    }
+
+    [Fact]
+    public void TryDeserialize_Junk_ReturnsNull() => Assert.Null(VoiceProtocol.TryDeserialize<VoiceRequest>("not json"));
+
+    [Theory]
+    [InlineData("https://sqs.us-east-1.amazonaws.com/186959042240/litos-voice-requests.fifo", "us-east-1")]
+    [InlineData("https://sqs.ap-south-1.amazonaws.com/1/q.fifo", "ap-south-1")]
+    [InlineData("https://example.com/q", null)]
+    [InlineData("not a url", null)]
+    [InlineData(null, null)]
+    public void RegionFromQueueUrl(string? url, string? expected) =>
+        Assert.Equal(expected, VoiceProtocol.RegionFromQueueUrl(url));
+
+    [Fact]
+    public void PairingPayload_RoundTrips()
+    {
+        var payload = new VoicePairingPayload(1, "https://sqs.us-east-1.amazonaws.com/1/a.fifo", "https://sqs.us-east-1.amazonaws.com/1/b.fifo", "dev", "AKIA", "secret");
+
+        var json = VoiceProtocol.Serialize(payload);
+
+        Assert.Equal(payload, JsonSerializer.Deserialize<VoicePairingPayload>(json, VoiceProtocol.JsonOptions));
+    }
+}

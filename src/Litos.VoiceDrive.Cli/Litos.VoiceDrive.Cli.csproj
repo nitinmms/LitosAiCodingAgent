@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Console stand-in for the Voice Drive phone app (docs/ReadMe_VoiceDrive.md §9): sends what you
+       type as voice requests and prints the replies with their timings, so the SQS bridge can be
+       built and checked with no phone or car. Uses the litos-voice-phone key via AWS_PROFILE. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Litos.VoiceDrive.Contracts\Litos.VoiceDrive.Contracts.csproj" />
+    <PackageReference Include="AWSSDK.SQS" Version="4.1.0.7" />
+  </ItemGroup>
+
+</Project>

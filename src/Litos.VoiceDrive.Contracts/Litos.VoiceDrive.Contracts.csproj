@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Wire messages shared by the Voice Drive phone app and Litos.Api's SQS bridge
+       (docs/ReadMe_VoiceDrive.md §5). No dependencies, so the Android app can reference it
+       without pulling in any of Litos.Api. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

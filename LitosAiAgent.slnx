@@ -29,6 +29,8 @@
     <Project Path="src/Litos.SoftwareFactory.Worker/Litos.SoftwareFactory.Worker.csproj" />
     <Project Path="src/Litos.Tools/Litos.Tools.csproj" />
     <Project Path="src/Litos.Tools.Mcp/Litos.Tools.Mcp.csproj" />
+    <Project Path="src/Litos.VoiceDrive.Cli/Litos.VoiceDrive.Cli.csproj" />
+    <Project Path="src/Litos.VoiceDrive.Contracts/Litos.VoiceDrive.Contracts.csproj" />
     <Project Path="src/Litos.VsCodeHost/Litos.VsCodeHost.csproj" />
   </Folder>
   <Folder Name="/tests/">

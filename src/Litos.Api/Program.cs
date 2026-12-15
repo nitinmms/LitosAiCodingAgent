@@ -4,6 +4,7 @@ using Litos.Api.Approvals;
 using Litos.Api.Auth;
 using Litos.Api.Channels;
 using Litos.Api.Channels.Telegram;
+using Litos.Api.Channels.Voice;
 using Litos.Api.Data;
 using Litos.Api.Files;
 using Litos.Api.Logs;
@@ -157,6 +158,32 @@ else
     // "telegram" — every non-MCP turn is auto-approved, mirroring Litos.Gui's own GuiApprovalGate.
     approvalGate = new McpAwareApprovalGate(new AutoApprovalGate(), mcpConfigStore, pendingApprovalStore);
 }
+// Voice Drive channel (docs/ReadMe_VoiceDrive.md §7) — set up like Telegram: state in voice.json,
+// the AWS key (the litos-voice-pc user) from its own LITOS_VOICE_AWS_* variables (never the ambient
+// AWS_* chain, see VoiceAwsCredentials), the bridge registered only when that key is present, and
+// an explicit Enable toggle on /voice. The voice gate wraps the whole chain
+// above so voice.json alone decides tool access on a voice turn; every other turn passes through.
+var voiceConfigStore = new VoiceConfigStore();
+builder.Services.AddSingleton(voiceConfigStore);
+approvalGate = new VoiceGatingApprovalGate(approvalGate, voiceConfigStore);
+
+var voiceAwsCredentials = VoiceAwsCredentials.FromEnvironment();
+var voiceAwsKeyConfigured = voiceAwsCredentials is not null;
+if (voiceAwsCredentials is not null)
+{
+    builder.Services.AddSingleton<IVoiceQueue>(sp => new SqsVoiceQueue(sp.GetRequiredService<VoiceConfigStore>(), voiceAwsCredentials));
+    builder.Services.AddSingleton<VoiceSessionDriver>();
+    builder.Services.AddSingleton<SqsBridge>();
+    builder.Services.AddSingleton<IChannelBridge>(sp => sp.GetRequiredService<SqsBridge>());
+}
+
+// Registered after AddLitosAgent's own LitosSystemPromptProvider, so this decorator is the one
+// AgentLoopFactory resolves; it changes nothing outside a voice turn.
+builder.Services.AddSingleton<Litos.Agent.Session.ISystemPromptProvider>(sp => new VoiceSystemPromptProvider(
+    new LitosSystemPromptProvider(
+        sp.GetRequiredService<Litos.Tools.Skills.ISkillDiscovery>(),
+        sp.GetRequiredService<Litos.Tools.ProjectInstructions.IProjectInstructionsDiscovery>())));
+
 builder.Services.AddSingleton<IToolApprovalGate>(approvalGate);
 
 // Connections are resolved here, before builder.Build(), so the very first turn already has
@@ -298,6 +325,9 @@ app.MapRazorComponents<Litos.Api.Components.App>()
 
 if (telegramToken is not null && app.Services.GetRequiredService<TelegramConfigStore>().Current.Enabled)
     await app.Services.GetRequiredService<TelegramBridge>().StartAsync(CancellationToken.None);
+
+if (voiceAwsKeyConfigured && voiceConfigStore.Current.Enabled)
+    await app.Services.GetRequiredService<SqsBridge>().StartAsync(CancellationToken.None);
 
 // Bounded by its own short timeout so a hung MCP child-process disposal can't block container
 // shutdown past Docker's SIGTERM grace period.
