@@ -97,7 +97,21 @@ transcript, viewable later).
 | Phone stops waiting | 3 min → "This is taking a while. I'll keep going; ask me later." | Long jobs keep running on the PC |
 | Stale request | Bridge drops any request with `sentAt` older than 60 s | A command must never run when the PC wakes up hours later |
 
-## 6. Phone app (`Litos.VoiceDrive`, MAUI Blazor Hybrid, `net10.0-android`)
+## 6. Phone app (`Litos.VoiceDrive`, MAUI Blazor Hybrid, `net11.0-android`, Android 12+)
+
+> **Built 2026-12-15 (step 3).** What changed from the plan below after the car test (§13.2): the app waits
+> for a **wake word** ("Hey Jarvis" for now, openWakeWord on the phone mic) instead of a Start-and-listen
+> loop, and uses the car's hands-free link only for the conversation itself. The non-Android parts
+> (conversation flow and §5 timing rules, queue link, pairing, wake-word engine) are in
+> `Litos.VoiceDrive.Core` and tested on a PC; `Litos.VoiceDrive.Cli --drive` runs that same flow against
+> the real queues with the console as the audio. Targets `net11.0-android` because this PC has no .NET 10 SDK.
+>
+> Flow per exchange: wake word (phone mic, silent, music keeps playing) → `SpeechRecognizer` on the phone mic
+> for a question said in the same breath (3 s) → car hands-free on → if nothing yet, "Yes?" and listen on the
+> car mic (6 s) → send → ack/tool/say/done spoken on the car → follow-ups without the wake word for 8 s →
+> hands-free off, back to waiting. Steering-wheel Next/Previous (the only keys the car test saw) = Talk while
+> waiting, Interrupt while working or speaking. With "Only listen in the car" on (default), the wake word is
+> only listened for while a Bluetooth hands-free device is connected.
 
 The Blazor UI is for settings and for reading the conversation afterwards. **All audio is native C#
 against Android APIs** in `Platforms/Android`; the WebView's speech APIs are not reliable.
@@ -208,7 +222,10 @@ Telegram or auto gate): on a voice turn `voice.json` alone decides; every other 
 |---|---|---|
 | `src/Litos.VoiceDrive.Contracts` | `net10.0` | Message records (§5), JSON options, protocol version |
 | `src/Litos.Api/Channels/Voice/` + `Components/Pages/VoiceSetup.razor` (`/voice`) | existing | §7 |
-| `src/Litos.VoiceDrive` | `net10.0-android` | MAUI Blazor Hybrid app (§6) |
+| `src/Litos.VoiceDrive.Core` | `net10.0` | `DriveSession` (conversation flow, §5 timing rules) behind `IVoiceIo`; `SqsPhoneQueue`, `PhonePairing`, `LinkCheck`; `WakeWordDetector` (openWakeWord ported to C#, ONNX Runtime) and its models |
+| `src/Litos.VoiceDrive` | `net11.0-android` | MAUI Blazor Hybrid app (§6). Not in `LitosAiAgent.slnx`, so the solution builds without the Android workload |
+| `tests/Litos.VoiceDrive.Core.Tests` | `net10.0` | `DriveSession` against a scripted queue and scripted audio (every §5 rule), pairing codes, link check, and the wake-word engine on two recorded clips (same scores as Python openwakeword 0.6.0) |
+| `spikes/Litos.VoiceDrive.AudioSpike` | `net11.0-android` | Step 0 car audio test app (§13.2) |
 | `src/Litos.VoiceDrive.Cli` | `net10.0` | Console stand-in for the phone: `--profile litos-phone --requests <url> --replies <url> --device <id>`, then type a line (or `--say "…"` for one scripted turn); prints `ack`/`tool`/`say`/`done` with timings. Reads only the named AWS profile, never ambient `AWS_*` variables. |
 | `tests/Litos.Api.Tests/Channels/Voice/` (namespace `…Channels.VoiceDrive`: `…Channels.Voice` clashes with Telegram.Bot's `Voice` type in the Telegram tests) | existing | Chunker, speakable text, code fences, composer, contracts, filter, config store, gate, prompt decorator, credentials, and bridge + driver end to end over a real `AgentWorker` with a scripted provider and `FakeVoiceQueue` |
 
@@ -268,10 +285,10 @@ far inside the SQS free tier of 1 million requests a month.
 
 | Step | What | Done when |
 |---|---|---|
-| **0. Car audio spike** | Throwaway MAUI app on the user's phone, in the user's car | (a) `SpeechRecognizer` hears the **car** microphone in hands-free mode; (b) steering-wheel button reaches `MediaSession` while hands-free audio is active; (c) listen/speak loop survives 20 min with the screen locked |
+| **0. Car audio spike** | Throwaway MAUI app on the user's phone, in the user's car | (a) `SpeechRecognizer` hears the **car** microphone in hands-free mode; (b) steering-wheel button reaches `MediaSession` while hands-free audio is active; (c) listen/speak loop survives 20 min with the screen locked. **(a) and (b) done 2026-12-15, (c) replaced by the wake-word test**, see §13.2. |
 | 1. AWS | Queues + IAM users (§10) | `aws sqs send-message` / `receive-message` work with each user's key. **Done 2026-12-15** (`us-east-1`, policies use `*` for region/account): ping and ack round trip passed; phone reading requests, phone sending replies, PC sending requests, PC reading replies, `list-queues` and S3 all refused; queue settings match §10. |
 | 2. Contracts + bridge | §5, §7, §8 with unit tests; `VoiceSetup.razor`; `Litos.VoiceDrive.Cli` | From the CLI: "what's the total of column B in sales.xlsx" gets a correct spoken-style answer; `cancel` stops a long turn; a request older than 60 s is dropped. **Done 2026-12-15**, see §13.1. |
-| 3. Phone app | §6 | Full loop on the phone at a desk, Bluetooth speaker standing in for the car |
+| 3. Phone app | §6 | Full loop on the phone at a desk, Bluetooth speaker standing in for the car. **Built 2026-12-15**; core flow checked live from the CLI (§13.3); not yet run on the phone. |
 | 4. Drive test | Real commute | One calculation on a mounted file, one web question, one deliberate dead zone; log time from end of speech to first spoken word |
 
 Step 0 is the only real feasibility risk; steps 1–2 can run in parallel with it.
@@ -305,15 +322,38 @@ Found and fixed during step 2:
    completed and the session was never released. Now inside the `try`. Both have regression tests that
    fail on the old code.
 
+### 13.2 Step 0 car audio test (2026-12-15)
+
+Samsung Galaxy M34 (Android 16) in a Maruti Suzuki, `spikes/Litos.VoiceDrive.AudioSpike`.
+
+| Check | Result |
+|---|---|
+| Speech on the car speakers (`TextToSpeech`, voice-call attributes, `setCommunicationDevice` on the car's SCO device) | Works. The switch completes about 0.5 s after the call; the car shows a "call" with the phone's number while it is on. The link drops by itself about 30 s after the last audio. |
+| `SpeechRecognizer` on the car microphone | Works: right words, ready in under 0.5 s, recording via `BluetoothSco`. |
+| Steering-wheel buttons | Only Next and Previous reach `MediaSession`. Volume stays in the car; the call button never reached the app. |
+| `SpeechRecognizer` as the always-on wake-word listener | **Unusable**: it beeps every time it starts and music paused or dipped. It also hears "Litos" as "leto's". |
+
+Decision (user): wake word by **openWakeWord** on the phone microphone, starting with its stock "Hey Jarvis"
+model; a trained "Litos" model later. The stock model is CC BY-NC-SA 4.0 (personal use only). The
+SpeechRecognizer stays for the question after the wake word, where its chime is a useful "go ahead".
+
+### 13.3 Step 3 check from the CLI (2026-12-15)
+
+`Litos.VoiceDrive.Cli --drive` (the app's `DriveSession`, console audio) against Litos.Api from source, the
+real queues and a 6-row `sales.csv`. "Hey Jarvis, what was the total of all sales in March" in one breath:
+ack 1.9 s, tool line "Let me take a look at that file." at 6.2 s, then "March sales total twenty-six hundred…"
+(correct); follow-up window, back to waiting. Wake word alone: "Yes?", then "which region sold more in
+February…" → "South … by a hundred" (correct), ack 1.1 s, first words 2.5 s.
+
 ## 14. Not in the MVP
 
-Wake word, interrupting Litos by voice (barge-in), Android Auto, spoken approvals for MCP tools, photos or files
+A trained "Litos" wake word (the MVP uses "Hey Jarvis"), interrupting Litos by voice (barge-in), Android Auto, spoken approvals for MCP tools, photos or files
 from the phone (would go through S3), neural/cloud TTS, more than one phone or user, an offline mode
 (in-app Litos.Agent, §3), speaking late results from a turn the phone stopped waiting for.
 
 ## 15. Open questions
 
-1. Phone model and Android version, and the car (for the step 0 spike).
+1. ~~Phone and car~~: Samsung Galaxy M34, Android 16; Maruti Suzuki (§13.2).
 2. Which folder to mount as `/workspace` for voice.
 3. A separate, faster voice model (needs a per-turn model override in `AgentWorker`, §8), or keep the PC's model?
 4. Is call-quality audio in the car acceptable, or should replies play over media audio (A2DP) with the phone's own mic?

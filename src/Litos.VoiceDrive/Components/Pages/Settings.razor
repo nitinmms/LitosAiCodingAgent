@@ -1,0 +1,136 @@
+@page "/settings"
+@implements IDisposable
+@inject NavigationManager Nav
+
+<div class="top">
+    <div style="display:flex;align-items:center;gap:8px">
+        <a class="icon" href="" aria-label="Back">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </a>
+        <h1>Settings</h1>
+    </div>
+</div>
+
+<section class="sec">
+    <h2>Wake word</h2>
+    <div class="row"><div class="lbl">Wake word<span class="sub">Say it, then your question. A “Litos” wake word comes later.</span></div><span class="val">“@DriveHost.WakeWordSpoken”</span></div>
+    <div class="row col">
+        <label class="lbl" for="sens">Sensitivity: @_sensitivity of 10<span class="sub">Higher hears you over road noise, but wakes by mistake more often</span></label>
+        <input id="sens" type="range" min="1" max="10" step="1" value="@_sensitivity" @onchange="e => Update(s => s with { WakeThreshold = Threshold(int.Parse(e.Value!.ToString()!)) })" />
+    </div>
+    <div class="row">
+        <label class="lbl" for="follow">Follow-ups without the wake word<span class="sub">Keep listening briefly after an answer</span></label>
+        <select id="follow" value="@S.FollowUpSeconds" @onchange="e => Update(s => s with { FollowUpSeconds = int.Parse(e.Value!.ToString()!) })">
+            <option value="0">Off</option><option value="8">8 s</option><option value="15">15 s</option>
+        </select>
+    </div>
+</section>
+
+<section class="sec">
+    <h2>Listening</h2>
+    <div class="row">
+        <label class="lbl" for="incar">Only listen in the car<span class="sub">Listens for the wake word only while the phone is connected to the car's hands-free</span></label>
+        <input id="incar" type="checkbox" checked="@S.OnlyInCar" @onchange="e => Update(s => s with { OnlyInCar = (bool)e.Value! })" />
+    </div>
+    <div class="row">
+        <label class="lbl" for="lang">Language<span class="sub">For recognising you and for the voice</span></label>
+        <select id="lang" value="@S.Language" @onchange="e => Update(s => s with { Language = e.Value!.ToString()! })">
+            <option value="en-IN">English (India)</option><option value="en-GB">English (UK)</option><option value="en-US">English (US)</option>
+        </select>
+    </div>
+    <div class="row"><div class="lbl">Speech recognition<span class="sub">Android's built-in recogniser, after the wake word only. Uses mobile data.</span></div><span class="val">Built-in</span></div>
+</section>
+
+<section class="sec">
+    <h2>Voice</h2>
+    <div class="row col">
+        <label class="lbl" for="rate">Speaking speed: @S.SpeechRate.ToString("0.0")×</label>
+        <input id="rate" type="range" min="0.7" max="1.5" step="0.1" value="@S.SpeechRate.ToString(System.Globalization.CultureInfo.InvariantCulture)" @onchange="e => Update(s => s with { SpeechRate = float.Parse(e.Value!.ToString()!, System.Globalization.CultureInfo.InvariantCulture) })" />
+    </div>
+    <div class="row"><button class="small" @onclick="PlaySample">Play a sample</button><span class="sub">On the phone's speaker</span></div>
+</section>
+
+<section class="sec">
+    <h2>Your PC</h2>
+    @if (Host.Pairing is { } p)
+    {
+        <div class="row"><div class="lbl">@p.DeviceId<span class="sub">Paired @p.PairedAt.ToLocalTime().ToString("d MMM yyyy") · key @p.MaskedKeyId · @p.Region</span></div>
+            <span class="val @(Host.PcOnline == true ? "ok" : Host.PcOnline == false ? "bad" : "")">@(Host.PcOnline switch { true => "Online", false => "Not answering", _ => "" })</span></div>
+        <div class="row"><div class="lbl">If the PC is slow<span class="sub">Says “still trying” after 10 s, gives up after 30 s</span></div></div>
+        <div class="row col">
+            <div class="rowbtns">
+                <button class="small" disabled="@_testing" @onclick="Test">@(_testing ? "Testing…" : "Test")</button>
+                <button class="small" @onclick='() => Nav.NavigateTo("pair")'>Pair again</button>
+                <button class="small danger" @onclick="Unpair">@(_confirmUnpair ? "Tap again to unpair" : "Unpair")</button>
+            </div>
+            @if (_testResult is not null) { <span class="sub">@_testResult</span> }
+        </div>
+    }
+    else
+    {
+        <div class="row"><div class="lbl">Not paired</div><button class="small" @onclick='() => Nav.NavigateTo("pair")'>Pair</button></div>
+    }
+</section>
+
+<section class="sec">
+    <h2>Privacy</h2>
+    <div class="row"><div class="lbl">What leaves the phone<span class="sub">Nothing while waiting for the wake word: that runs on the phone. After it, your words go to Google for recognition, then to your PC over your AWS queues. Audio is never stored.</span></div></div>
+</section>
+
+<section class="sec">
+    <h2>Diagnostics</h2>
+    <div class="row"><div class="rowbtns"><button class="small" @onclick="ShareLog">Share log</button><button class="small" @onclick="OpenAppSettings">App settings</button></div><span class="sub">v@(AppInfo.Current.VersionString)</span></div>
+</section>
+
+@code {
+    static DriveHost Host => DriveHost.Instance;
+    static VoiceSettings S => Host.Settings;
+    int _sensitivity => (int)Math.Round((0.85f - S.WakeThreshold) / 0.05f);
+    bool _testing, _confirmUnpair;
+    string? _testResult;
+
+    static float Threshold(int sensitivity) => 0.85f - sensitivity * 0.05f;
+
+    protected override void OnInitialized() => Host.Changed += Refresh;
+
+    void Refresh() => InvokeAsync(StateHasChanged);
+
+    void Update(Func<VoiceSettings, VoiceSettings> change) => Host.SaveSettings(change(S));
+
+    async Task PlaySample()
+    {
+        var locale = (await TextToSpeech.Default.GetLocalesAsync()).FirstOrDefault(l => $"{l.Language}-{l.Country}".Equals(S.Language, StringComparison.OrdinalIgnoreCase));
+        await TextToSpeech.Default.SpeakAsync("March came to two thousand six hundred. That's about ten percent up on February.",
+            new SpeechOptions { Locale = locale, Rate = S.SpeechRate });
+    }
+
+    async Task Test()
+    {
+        _testing = true;
+        _testResult = null;
+        try
+        {
+            var latency = await Host.TestLinkAsync();
+            _testResult = latency is null ? "Your PC didn't answer within 10 seconds. Is it on, with Litos running and Voice enabled?" : $"Your PC answered in {latency.Value.TotalSeconds:0.0} s.";
+        }
+        catch (Exception ex)
+        {
+            _testResult = "Couldn't reach AWS: " + ex.Message;
+        }
+        _testing = false;
+    }
+
+    void Unpair()
+    {
+        if (!_confirmUnpair) { _confirmUnpair = true; return; }
+        Host.Unpair();
+        Nav.NavigateTo("");
+    }
+
+    async Task ShareLog() =>
+        await Share.Default.RequestAsync(new ShareFileRequest { Title = "Voice Drive log", File = new ShareFile(Host.Log.FilePath, "text/plain") });
+
+    void OpenAppSettings() => MainActivity.OpenAppSettings(Platform.CurrentActivity!);
+
+    public void Dispose() => Host.Changed -= Refresh;
+}

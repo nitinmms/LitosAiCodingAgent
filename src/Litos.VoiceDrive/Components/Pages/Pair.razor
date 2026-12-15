@@ -1,0 +1,72 @@
+@page "/pair"
+@inject NavigationManager Nav
+
+<div class="top">
+    <div style="display:flex;align-items:center;gap:8px">
+        <a class="icon" href="" aria-label="Back">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </a>
+        <h1>Pair with your PC</h1>
+    </div>
+</div>
+
+<ol>
+    <li>On your PC, open the Litos admin page and go to <strong>Voice</strong>.</li>
+    <li>Under <strong>Pair a phone</strong>, type a name, paste the phone's AWS access key id and secret, and press <strong>Show QR code</strong>.</li>
+    <li>Tap <strong>Scan the code</strong> below and point the camera at it.</li>
+</ol>
+
+<button class="btn primary" disabled="@_busy" @onclick="Scan">@(_busy ? "Checking…" : "Scan the code")</button>
+
+@if (_message is not null)
+{
+    <div class="card"><div class="line @(_ok ? "ok" : "bad")">@_message</div></div>
+}
+
+<div class="card">
+    <div class="line sub">The code holds the two queue addresses and this phone's own AWS key. The key is kept in the phone's secure storage and never on the PC.</div>
+</div>
+
+@code {
+    bool _busy, _ok;
+    string? _message;
+
+    async Task Scan()
+    {
+        _message = null;
+        var text = await ScanPage.ScanAsync();
+        if (text is null) return;
+
+        var pairing = PhonePairing.FromQrText(text, DateTimeOffset.Now, out var problem);
+        if (pairing is null)
+        {
+            _ok = false;
+            _message = problem;
+            return;
+        }
+
+        _busy = true;
+        StateHasChanged();
+        await DriveHost.Instance.PairAsync(pairing);
+        try
+        {
+            var latency = await DriveHost.Instance.TestLinkAsync();
+            _ok = latency is not null;
+            _message = latency is null
+                ? "Paired, but your PC didn't answer yet. Check Litos is running with Voice enabled, then use Test in Settings."
+                : $"Paired. Your PC answered in {latency.Value.TotalSeconds:0.0} s.";
+        }
+        catch (Exception ex)
+        {
+            _ok = false;
+            _message = "Paired, but AWS refused the phone's key: " + ex.Message;
+        }
+        _busy = false;
+        if (_ok)
+        {
+            StateHasChanged();
+            await Task.Delay(1500);
+            Nav.NavigateTo("");
+        }
+    }
+}

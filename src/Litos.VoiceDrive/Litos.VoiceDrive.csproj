@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+    <!-- Litos Voice Drive phone app (docs/ReadMe_VoiceDrive.md §6): talk to Litos from the car.
+         Android only. The conversation flow, queue link, pairing and wake-word engine are in
+         Litos.VoiceDrive.Core (tested on a PC); this project adds the Android audio and the screens.
+         Not in LitosAiAgent.slnx, so building the solution needs no Android workload. -->
+    <PropertyGroup>
+        <TargetFramework>net11.0-android</TargetFramework>
+        <OutputType>Exe</OutputType>
+        <RootNamespace>Litos.VoiceDrive</RootNamespace>
+        <UseMaui>true</UseMaui>
+        <SingleProject>true</SingleProject>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <EnableDefaultCssItems>false</EnableDefaultCssItems>
+        <Nullable>enable</Nullable>
+
+        <ApplicationTitle>Litos Voice Drive</ApplicationTitle>
+        <ApplicationId>com.litos.voicedrive</ApplicationId>
+        <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
+        <ApplicationVersion>1</ApplicationVersion>
+        <SupportedOSPlatformVersion>31.0</SupportedOSPlatformVersion>
+
+        <!-- One APK to sideload; the phone is arm64. -->
+        <AndroidPackageFormat>apk</AndroidPackageFormat>
+        <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+        <!-- §6: partial trimming until the AWS SDK and System.Text.Json reflection are shown trim-safe. -->
+        <TrimMode>partial</TrimMode>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#0B0E13" />
+        <MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#0B0E13" BaseSize="128,128" />
+        <MauiFont Include="Resources\Fonts\*" />
+        <MauiAsset Include="Resources\Raw\**" LogicalName="%(RecursiveDir)%(Filename)%(Extension)" />
+        <!-- The openWakeWord models live with the engine in Core. -->
+        <MauiAsset Include="..\Litos.VoiceDrive.Core\Models\*.onnx" LogicalName="%(Filename)%(Extension)" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
+        <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="$(MauiVersion)" />
+        <PackageReference Include="ZXing.Net.Maui.Controls" Version="0.10.4" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\Litos.VoiceDrive.Core\Litos.VoiceDrive.Core.csproj" />
+    </ItemGroup>
+
+</Project>

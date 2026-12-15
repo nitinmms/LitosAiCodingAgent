@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Everything in the Voice Drive phone app that isn't Android (docs/ReadMe_VoiceDrive.md §6):
+       the conversation flow and its timing rules, the link to the PC over SQS, pairing, and the
+       openWakeWord engine. Android supplies the microphone, speech and car audio behind the
+       interfaces in Drive/VoiceIo.cs, so all of this is tested on a PC. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Litos.VoiceDrive.Contracts\Litos.VoiceDrive.Contracts.csproj" />
+    <PackageReference Include="AWSSDK.SQS" Version="4.1.0.7" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.23.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- openWakeWord v0.5.1 release models: melspectrogram + Google speech_embedding (Apache-2.0) and the stock
+         "hey jarvis" classifier (CC BY-NC-SA 4.0: personal use only; to be replaced by a trained "Litos" model). -->
+    <None Include="Models\*.onnx" CopyToOutputDirectory="PreserveNewest" LinkBase="Models" />
+  </ItemGroup>
+
+</Project>

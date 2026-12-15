@@ -1,0 +1,147 @@
+﻿@page "/"
+@implements IDisposable
+@inject NavigationManager Nav
+
+<div class="top">
+    <h1>Litos Voice Drive</h1>
+    <a class="icon" href="settings" aria-label="Settings">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
+    </a>
+</div>
+
+@if (!Host.Loaded)
+{
+    <div class="hero"><div class="s">Loading…</div></div>
+}
+else if (Host.Pairing is null)
+{
+    <div class="hero">
+        <div class="t">Pair with your PC</div>
+        <div class="s">Voice Drive sends what you say to Litos on your PC and speaks its answers in the car. Pair once with the code on the PC's Voice page.</div>
+    </div>
+    <button class="btn primary" @onclick='() => Nav.NavigateTo("pair")'>Pair with your PC</button>
+}
+else
+{
+    <div class="chips">
+        <div class="chip">
+            <div class="k"><span class="dot @(Host.CarConnected ? "on" : "")"></span>Car</div>
+            <div class="v">@(Host.CarConnected ? Host.CarName ?? "Connected" : "Not connected")</div>
+        </div>
+        <div class="chip">
+            <div class="k"><span class="dot @PcDot"></span>PC</div>
+            <div class="v">@PcText</div>
+        </div>
+    </div>
+
+    @if (!_hasMic)
+    {
+        <div class="warn">Voice Drive needs the microphone. Allow it in the app's settings, under Permissions.
+            <button class="small" @onclick="OpenAppSettings">Open app settings</button></div>
+    }
+    else if (!_batteryOk)
+    {
+        <div class="warn">The phone may stop Voice Drive when the screen locks. In the app's settings, set Battery to Unrestricted.
+            <button class="small" @onclick="OpenAppSettings">Open app settings</button></div>
+    }
+
+    <div class="hero">
+        <div class="ring"><div class="orb @(Host.Driving ? "" : "idle")">
+            <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0"></path><path d="M12 18v3"></path></svg>
+        </div></div>
+        <div class="t">@Title</div>
+        <div class="s">@Subtitle</div>
+        @if (Host.LastProblem is not null)
+        {
+            <div class="s bad">@Host.LastProblem</div>
+        }
+    </div>
+
+    @if (_lines.Count > 0)
+    {
+        <div class="card">
+            <div class="h">Conversation</div>
+            @foreach (var line in _lines)
+            {
+                <div class="line"><span class="who @(line.Who == "Litos" ? "litos" : "")">@line.Who:</span> @line.Text</div>
+            }
+        </div>
+    }
+
+    <div class="buttons">
+        @if (!Host.Driving)
+        {
+            <button class="btn primary wide" disabled="@(!_hasMic)" @onclick="Start">Start</button>
+        }
+        else
+        {
+            <button class="btn" @onclick="() => Host.StopDrive()">Stop</button>
+            <button class="btn primary" disabled="@(Host.State is DriveState.Listening or DriveState.Stopped)" @onclick="() => Host.Press()">@ActionLabel</button>
+        }
+    </div>
+    <div class="foot">@(Host.Driving ? "Lock the screen any time; Voice Drive keeps listening. Steering-wheel Next/Previous = " + ActionLabel + "." : "Start once before you drive. After that, no need to touch the phone.")</div>
+}
+
+@code {
+    static DriveHost Host => DriveHost.Instance;
+    List<TranscriptLine> _lines = new();
+    bool _hasMic = true, _batteryOk = true;
+
+    string PcDot => Host.PcOnline switch { true => "on", false => "off", _ => "" };
+    string PcText => Host.PcOnline switch
+    {
+        true => Host.PcLatency is { } l ? $"Online · {l.TotalSeconds:0.0} s" : "Online",
+        false => "Not answering",
+        _ => Host.Driving ? "Checking…" : "Not checked",
+    };
+
+    string Title => !Host.Driving ? "Ready" : Host.State switch
+    {
+        DriveState.Waiting when Host.Settings.OnlyInCar && !Host.CarConnected => "Waiting for the car",
+        DriveState.Waiting => $"Say “{DriveHost.WakeWordSpoken}”",
+        DriveState.Listening => "Listening…",
+        DriveState.Sending => "Sending to your PC…",
+        DriveState.Working => "Your PC is on it",
+        DriveState.Speaking => "Speaking",
+        _ => "Starting…",
+    };
+
+    string Subtitle => !Host.Driving
+        ? $"Tap Start, then say “{DriveHost.WakeWordSpoken}” and your question."
+        : Host.State switch
+        {
+            DriveState.Waiting when Host.Settings.OnlyInCar && !Host.CarConnected => "It starts listening when the phone connects to the car (you can change this in Settings).",
+            DriveState.Waiting => "…then your question, in one go if you like. Car music keeps playing.",
+            DriveState.Working or DriveState.Speaking => "Press Interrupt or a steering-wheel button to stop it and ask something else.",
+            _ => "",
+        };
+
+    string ActionLabel => Host.State is DriveState.Sending or DriveState.Working or DriveState.Speaking ? "Interrupt" : "Talk now";
+
+    protected override void OnInitialized()
+    {
+        Host.Changed += Refresh;
+        Refresh();
+    }
+
+    void Refresh()
+    {
+        InvokeAsync(() =>
+        {
+            var activity = Platform.CurrentActivity;
+            if (activity is not null)
+            {
+                _hasMic = MainActivity.HasMicrophone(activity);
+                _batteryOk = MainActivity.BatteryUnrestricted(activity);
+            }
+            _lines = Host.Transcript.TakeLast(6).ToList();
+            StateHasChanged();
+        });
+    }
+
+    void Start() => Host.StartDrive();
+
+    void OpenAppSettings() => MainActivity.OpenAppSettings(Platform.CurrentActivity!);
+
+    public void Dispose() => Host.Changed -= Refresh;
+}

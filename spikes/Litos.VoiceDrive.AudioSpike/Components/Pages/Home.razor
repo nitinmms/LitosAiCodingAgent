@@ -1,0 +1,90 @@
+@page "/"
+@implements IDisposable
+
+<h1>Litos audio test</h1>
+<div class="status">@_status</div>
+
+<button class="step" @onclick="() => Spike.RouteToCar()"><span class="num">1</span><span class="what">Route audio to the car<span>Opens the hands-free link</span></span></button>
+<button class="step" @onclick='() => Spike.Speak("This is the Litos audio test. If you can hear me on the car speakers, it works.")'><span class="num">2</span><span class="what">Speak a test line<span>Should come out of the car speakers</span></span></button>
+<button class="step" @onclick="() => Spike.ListenOnce()"><span class="num">3</span><span class="what">Listen once<span>Say something; logs which microphone was used</span></span></button>
+<button class="step" @onclick="() => Spike.StartMediaButtons()"><span class="num">4</span><span class="what">Steering-wheel button test<span>Press every button, and long-press the call button; each one is logged</span></span></button>
+
+<div class="loop">
+    <div style="display:flex;align-items:center;gap:12px"><span class="num">5</span><span class="what" style="font-weight:600;font-size:15px">20-minute hands-free test<span>Waits for the wake word, answers, repeats. Lock the screen and drive. Say the wake word then “stop test” to end.</span></span></div>
+    <label>“Litos” spellings for the recogniser buttons (comma separated)
+        <input type="text" @bind="_phrases" />
+    </label>
+    <button class="small primary" disabled="@Spike.LoopRunning" @onclick="() => StartLoop(AudioSpike.WakeMic.Engine)">Silent wake word: say “@AudioSpike.WakeWordSpoken”</button>
+    <div class="row2">
+        <button class="small" disabled="@Spike.LoopRunning" @onclick="() => StartLoop(AudioSpike.WakeMic.Phone)">Recogniser, phone mic</button>
+        <button class="small" disabled="@Spike.LoopRunning" @onclick="() => StartLoop(AudioSpike.WakeMic.Car)">Recogniser, car mic</button>
+    </div>
+</div>
+
+<div class="row2">
+    <button class="small danger" @onclick="StopAll">Stop all</button>
+    <button class="small" @onclick="ShareLog">Share log</button>
+    <button class="small" @onclick="() => Spike.ClearLog()">Clear log</button>
+    <button class="small" @onclick="OpenAppSettings">App settings</button>
+</div>
+
+<div class="log">@string.Join("\n", _lines)</div>
+
+@code {
+    static AudioSpike Spike => AudioSpike.Instance;
+    string _status = "";
+    string _phrases = string.Join(", ", AudioSpike.Instance.WakePhrases);
+    List<string> _lines = new();
+
+    protected override void OnInitialized()
+    {
+        Spike.Changed += Refresh;
+        Refresh();
+    }
+
+    void Refresh()
+    {
+        InvokeAsync(() =>
+        {
+            lock (Spike.Lines) _lines = Spike.Lines.AsEnumerable().Reverse().Take(200).ToList();
+            _status = Spike.Status();
+            StateHasChanged();
+        });
+    }
+
+    void StartLoop(AudioSpike.WakeMic mic)
+    {
+        Spike.WakePhrases = _phrases.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(p => p.ToLowerInvariant()).ToArray();
+        Spike.StartLoop(TimeSpan.FromMinutes(20), mic);
+    }
+
+    void StopAll()
+    {
+        Spike.StopLoop("stop pressed");
+        Spike.StopListening();
+        Spike.StopMediaButtons();
+        Spike.ReleaseRoute();
+    }
+
+    void ShareLog()
+    {
+        var text = Spike.ReadLog();
+        if (text.Length > 200_000) text = text[^200_000..];
+        var send = new Android.Content.Intent(Android.Content.Intent.ActionSend);
+        send.SetType("text/plain");
+        send.PutExtra(Android.Content.Intent.ExtraSubject, "Litos audio test log");
+        send.PutExtra(Android.Content.Intent.ExtraText, text);
+        var chooser = Android.Content.Intent.CreateChooser(send, "Share log")!;
+        Platform.CurrentActivity!.StartActivity(chooser);
+    }
+
+    void OpenAppSettings()
+    {
+        var intent = new Android.Content.Intent(Android.Provider.Settings.ActionApplicationDetailsSettings,
+            Android.Net.Uri.Parse("package:" + Platform.CurrentActivity!.PackageName));
+        Platform.CurrentActivity.StartActivity(intent);
+    }
+
+    public void Dispose() => Spike.Changed -= Refresh;
+}
