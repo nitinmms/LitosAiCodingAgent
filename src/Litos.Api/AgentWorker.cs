@@ -221,8 +221,13 @@ public sealed class AgentWorker : BackgroundService
         }
 
         var runTask = RunTurnAsync(owner, sessionId, effectiveContent, events.Writer, turn.Steering, requestAborted);
+
+        // Only while the entry is still this turn: one that already finished (it can, before this
+        // line runs) has removed itself, and writing it back would leave the session marked active
+        // forever, so every later message would be steered into a turn that no longer exists.
         lock (_turnsLock)
-            _activeTurns[key] = turn with { Run = runTask };
+            if (_activeTurns.TryGetValue(key, out var current) && ReferenceEquals(current, turn))
+                _activeTurns[key] = turn with { Run = runTask };
         outcome = TurnOutcome.Started;
         return events.Reader;
     }
@@ -295,32 +300,37 @@ public sealed class AgentWorker : BackgroundService
         SessionOwner owner, string sessionId, IReadOnlyList<ContentBlock> content,
         ChannelWriter<AgentEvent> events, Channel<SteeringMessage> steering, CancellationToken requestAborted)
     {
-        await EnsureModelResolvedAsync(requestAborted);
-
-        // Snapshot the provider/model this turn will run on — settled at turn start and never
-        // revisited, so a Settings change made mid-turn only affects the *next* turn.
-        string providerName, model;
-        int? contextLength;
-        lock (_settingsLock)
-        {
-            providerName = _providerName;
-            model = _model;
-            contextLength = _contextLength;
-        }
-
-        // Built fresh here, alongside the provider/model snapshot above — a turn started after
-        // an MCP server was added/reconnected sees its tools; a turn already in flight keeps
-        // whatever ToolRegistry snapshot it was constructed with (next-turn-only visibility).
-        var toolRegistry = _toolRegistryFactory.Create();
-        var loop = _loopFactory.Create(_providerFactory.Resolve(providerName), toolRegistry);
-
         // Linked so either a host shutdown or the originating request going away ends the turn —
         // an abandoned SSE connection no longer leaves a turn (and its tool calls) running
         // indefinitely just because nobody is reading the event stream anymore.
         using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(_stopping.Token, requestAborted);
 
+        // Everything from model resolution on sits inside the try, so the finally below always
+        // completes the event stream and releases the session. EnsureModelResolvedAsync used to
+        // run before it: a failed ListModelsAsync (a network blip) then left every reader waiting
+        // forever and the session marked active until restart, with each later message "steered"
+        // into a turn that no longer existed.
         try
         {
+            await EnsureModelResolvedAsync(turnCts.Token);
+
+            // Snapshot the provider/model this turn will run on — settled at turn start and never
+            // revisited, so a Settings change made mid-turn only affects the *next* turn.
+            string providerName, model;
+            int? contextLength;
+            lock (_settingsLock)
+            {
+                providerName = _providerName;
+                model = _model;
+                contextLength = _contextLength;
+            }
+
+            // Built fresh here, alongside the provider/model snapshot above — a turn started after
+            // an MCP server was added/reconnected sees its tools; a turn already in flight keeps
+            // whatever ToolRegistry snapshot it was constructed with (next-turn-only visibility).
+            var toolRegistry = _toolRegistryFactory.Create();
+            var loop = _loopFactory.Create(_providerFactory.Resolve(providerName), toolRegistry);
+
             var transcript = await Transcript.LoadAsync(_transcriptStore, owner, sessionId, turnCts.Token);
             if (transcript.WorkingDirectory is null)
                 // Fills in the missing directory in place rather than replacing the transcript:
@@ -340,10 +350,13 @@ public sealed class AgentWorker : BackgroundService
         }
         finally
         {
-            events.TryComplete();
-            steering.Writer.TryComplete();
+            // Release the session before ending the stream, so a reader that sees the stream end
+            // (an SSE client, Telegram, the voice bridge sending "done") can start the next turn
+            // at once without it being steered into this one as it finishes.
             lock (_turnsLock)
                 _activeTurns.Remove((owner, sessionId));
+            steering.Writer.TryComplete();
+            events.TryComplete();
         }
     }
 
