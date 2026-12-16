@@ -46,7 +46,36 @@ services:
       - litos-workspace:/workspace
       - litos-data:/data
 
+  # Long-term memory for Litos (mcp-memory-service, Apache-2.0): semantic search over saved
+  # facts, embeddings computed locally (all-MiniLM-L6-v2, ONNX), no outside AI service. Register
+  # it on Litos.Api's MCP Servers page as Http, URL http://litos-memory:8765/mcp, permission
+  # Allow (a voice drive has nobody to approve a tool call). Litos's MCP config has no auth
+  # header field, so access is anonymous: the service publishes no port and is reachable only
+  # from containers on this compose network. Don't add a ports: mapping without adding auth.
+  litos-memory:
+    image: ghcr.io/doobidoo/mcp-memory-service:10.70.3
+    restart: unless-stopped
+    environment:
+      MCP_MODE: streamable-http
+      MCP_SSE_HOST: 0.0.0.0
+      MCP_SSE_PORT: "8765"
+      MCP_ALLOW_ANONYMOUS_ACCESS: "true"
+      MCP_MEMORY_STORAGE_BACKEND: sqlite_vec
+      MCP_MEMORY_SQLITE_PATH: /data/sqlite_vec.db
+      MCP_MEMORY_BACKUPS_PATH: /data/backups
+      MCP_MEMORY_SQLITE_PRAGMAS: journal_mode=WAL,busy_timeout=15000
+      # Never archive or "forget" memories by itself (both are off by default in 10.70.3; pinned
+      # off here so an image upgrade can't change that). Only Litos's own delete removes one.
+      MCP_CONSOLIDATION_ENABLED: "false"
+      MCP_FORGETTING_ENABLED: "false"
+    volumes:
+      - litos-memory-data:/data
+      # The embedding model downloads here on first use; kept so restarts don't fetch it again.
+      - litos-memory-models:/root/.cache/huggingface
+
 volumes:
   litos-postgres-data:
   litos-workspace:
   litos-data:
+  litos-memory-data:
+  litos-memory-models:

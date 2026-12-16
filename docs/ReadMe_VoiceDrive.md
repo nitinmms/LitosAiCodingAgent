@@ -345,6 +345,32 @@ ack 1.9 s, tool line "Let me take a look at that file." at 6.2 s, then "March sa
 (correct); follow-up window, back to waiting. Wake word alone: "Yes?", then "which region sold more in
 February…" → "South … by a hundred" (correct), ack 1.1 s, first words 2.5 s.
 
+### 13.4 Long-term memory (2026-12-16)
+
+Each drive is its own session, so without help Litos remembers nothing from one drive to the next.
+Long-term memory is an MCP server beside Litos.Api:
+
+- **Service:** `litos-memory` in `docker-compose.yml`, running mcp-memory-service 10.70.3 (Apache-2.0).
+  It stores memories in SQLite with search by meaning (all-MiniLM-L6-v2 embeddings computed locally;
+  no outside AI service). It speaks streamable HTTP on port 8765 and publishes no port: Litos's MCP
+  config has no auth-header field, so access is anonymous and limited to the compose network.
+  Automatic consolidation and forgetting are pinned off.
+- **Registration:** on `/mcp` as server `memory`, URL `http://litos-memory:8765/mcp`, permission Full.
+  Turn off `memory_ingest` and `memory_harvest`, which read files.
+- **Voice access:** on a voice turn, voice.json decides every tool (`VoiceGatingApprovalGate`). The
+  `/voice` page's Long-term memory row switches `VoiceConfig.MemoryTools` together (store, search,
+  list, update, delete). It is off by default.
+- **Instructions:** in the workspace's `AGENTS.md`: search memory on the first message, save lasting
+  facts (one sentence each, tagged), replace contradicted facts, delete on "forget…".
+- **Backup:** `scripts/Backup-LitosMemory.ps1` takes an SQLite online backup and keeps 12 copies.
+  `-Register` adds a weekly Windows task.
+- **Delete is soft:** a deleted memory gets `deleted_at` and stays in the database and in backups.
+  Nothing purges it yet.
+
+CLI check, first drive: two facts were saved in about 0.4 s each. Second drive, a new session: "what
+time do I need to drop my kid for her class this weekend" → "seven AM this Saturday … DLF club" in
+about 10 s, recall included; "what cuisine … with my wife" → "Italian" in about 4 s.
+
 ## 14. Not in the MVP
 
 A trained "Litos" wake word (the MVP uses "Hey Jarvis"), interrupting Litos by voice (barge-in), Android Auto, spoken approvals for MCP tools, photos or files

@@ -66,6 +66,46 @@ public sealed class VoiceConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void Memory_IsOffByDefault()
+    {
+        var config = new VoiceConfigStore(FilePath).Current;
+
+        Assert.Equal(ToolPermission.Deny, config.MemoryPermission);
+        Assert.All(VoiceConfig.MemoryTools, tool => Assert.Equal(ToolPermission.Deny, config.PermissionFor(tool)));
+    }
+
+    [Fact]
+    public void Memory_SwitchedOn_OpensOnlyTheEverydayMemoryTools_AndSurvivesReload()
+    {
+        var store = new VoiceConfigStore(FilePath);
+        store.Update(cfg => cfg with
+        {
+            ToolPermissions = new Dictionary<string, ToolPermission>(cfg.ToolPermissions)
+                .Concat(VoiceConfig.MemoryTools.Select(t => KeyValuePair.Create(t, ToolPermission.Full)))
+                .ToDictionary(),
+        });
+
+        var reloaded = new VoiceConfigStore(FilePath).Current;
+        Assert.Equal(ToolPermission.Full, reloaded.MemoryPermission);
+        Assert.Equal(ToolPermission.Full, reloaded.PermissionFor("mcp__memory__memory_search"));
+        Assert.Equal(ToolPermission.Full, reloaded.PermissionFor("mcp__memory__memory_store"));
+        Assert.Equal(ToolPermission.Deny, reloaded.PermissionFor("mcp__memory__memory_ingest"));
+        Assert.Equal(ToolPermission.Deny, reloaded.PermissionFor("mcp__memory__memory_cleanup"));
+        Assert.Equal(ToolPermission.Full, reloaded.PermissionFor("shell"));
+    }
+
+    [Fact]
+    public void Memory_PartlyOpenByHand_ShowsAsDeny()
+    {
+        var config = VoiceConfig.Empty with
+        {
+            ToolPermissions = new Dictionary<string, ToolPermission> { ["mcp__memory__memory_search"] = ToolPermission.Full },
+        };
+
+        Assert.Equal(ToolPermission.Deny, config.MemoryPermission);
+    }
+
+    [Fact]
     public void CorruptFile_LoadsEmpty()
     {
         Directory.CreateDirectory(_dir);
@@ -175,6 +215,23 @@ public class VoiceGatingApprovalGateTests
 
         Assert.Equal(expected, decision);
         Assert.Equal(0, inner.Calls);
+    }
+
+    [Theory]
+    [InlineData("mcp__memory__memory_store", ApprovalDecision.Approve)]
+    [InlineData("mcp__memory__memory_delete", ApprovalDecision.Approve)]
+    [InlineData("mcp__memory__memory_harvest", ApprovalDecision.Deny)]
+    [InlineData("mcp__gmail__send_email", ApprovalDecision.Deny)]
+    public async Task VoiceTurn_MemorySwitchedOn_ApprovesOnlyMemoryTools(string tool, ApprovalDecision expected)
+    {
+        var gate = new VoiceGatingApprovalGate(
+            new RecordingGate(ApprovalDecision.Approve),
+            Store([.. VoiceConfig.MemoryTools.Select(t => (t, ToolPermission.Full))]));
+        ApprovalDecision decision = default;
+
+        await ChannelContext.RunAsAsync("voice", "dev", async () => decision = await gate.RequestAsync(Preview(tool), CancellationToken.None));
+
+        Assert.Equal(expected, decision);
     }
 
     [Fact]

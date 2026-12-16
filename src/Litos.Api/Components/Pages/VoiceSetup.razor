@@ -134,8 +134,8 @@ else
         <p class="section-hint">
             For voice turns only. Read-only tools (read/search/list, web search) are always available.
             <strong>Full</strong> runs the tool with no prompt; <strong>Deny</strong> blocks it. There is
-            no spoken Ask yet, so MCP tools are not available by voice. Only the folder mounted into the
-            container is reachable.
+            no spoken Ask yet, so MCP tools are not available by voice, except long-term memory (save,
+            search, update and delete memories). Only the folder mounted into the container is reachable.
         </p>
 
         <div class="key-list">
@@ -147,7 +147,18 @@ else
                 <label>Edit files (write_file + edit_file)</label>
                 @RenderPermissionButtons(_config.PermissionFor("write_file"), p => SetToolPermission(p, "write_file", "edit_file"))
             </div>
+            <div class="key-row">
+                <label>Long-term memory</label>
+                @RenderPermissionButtons(_config.MemoryPermission, p => SetToolPermission(p, [.. VoiceConfig.MemoryTools]))
+            </div>
         </div>
+        @if (!MemoryServerRegistered)
+        {
+            <p class="section-hint">
+                No MCP server named "@VoiceConfig.MemoryServerName" is set up on the MCP Servers page, so
+                memory does nothing yet. See the litos-memory service in docker-compose.yml.
+            </p>
+        }
     </section>
 }
 
@@ -166,12 +177,18 @@ else
     private string? _pairedName;
     private bool _pairingHasKey;
     private bool _busy;
+    private Litos.Tools.Mcp.McpConfigStore? _mcpStore;
+
+    // Read live, so a server added on /mcp shows up here on the next render without a reload.
+    private bool MemoryServerRegistered =>
+        _mcpStore?.Current.Servers.Any(s => s.Name == VoiceConfig.MemoryServerName && s.Enabled) == true;
 
     protected override void OnInitialized()
     {
         _bridge = Services.GetService(typeof(SqsBridge)) as SqsBridge;
         _store = Services.GetService(typeof(VoiceConfigStore)) as VoiceConfigStore;
         _queue = Services.GetService(typeof(IVoiceQueue)) as IVoiceQueue;
+        _mcpStore = Services.GetService(typeof(Litos.Tools.Mcp.McpConfigStore)) as Litos.Tools.Mcp.McpConfigStore;
         if (_store is not null)
         {
             _config = _store.Current;

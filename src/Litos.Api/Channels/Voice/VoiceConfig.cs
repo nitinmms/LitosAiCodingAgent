@@ -18,7 +18,8 @@ public sealed record PairedDevice(string DeviceId, string Name, DateTimeOffset P
 /// (VoiceGatingApprovalGate). A tool absent from the dictionary is denied. Unlike Telegram, the
 /// defaults give the file and shell tools Full: calculations on the user's files are the point of
 /// voice (§2), and the container is the boundary (§8). Ask has no voice flow yet, so it is treated
-/// as Deny.
+/// as Deny. The one MCP server the Voice page can open is long-term memory (MemoryTools); it is
+/// off until the user switches it on.
 /// </summary>
 public sealed record VoiceConfig(
     bool Enabled,
@@ -40,6 +41,27 @@ public sealed record VoiceConfig(
 
     public ToolPermission PermissionFor(string toolName) =>
         ToolPermissions.GetValueOrDefault(toolName, ToolPermission.Deny);
+
+    /// <summary>
+    /// Name of the long-term memory MCP server (docker-compose.yml's litos-memory service,
+    /// registered on /mcp under this name). It is the one MCP server the Voice page can open to
+    /// voice turns: its everyday tools only read and write the user's own memory store, so Full
+    /// needs no spoken Ask.
+    /// </summary>
+    public const string MemoryServerName = "memory";
+
+    /// <summary>The memory tools the Voice page's Memory row switches together. The server's bulk
+    /// tools (ingest, harvest, cleanup, quality, graph…) are left out, so they stay denied by voice.</summary>
+    public static IReadOnlyList<string> MemoryTools { get; } =
+    [
+        .. new[] { "memory_store", "memory_search", "memory_list", "memory_update", "memory_delete" }
+            .Select(tool => $"mcp__{MemoryServerName}__{tool}"),
+    ];
+
+    /// <summary>Full only when every memory tool is Full, so a half-open hand edit shows as Deny.</summary>
+    [JsonIgnore]
+    public ToolPermission MemoryPermission =>
+        MemoryTools.All(tool => PermissionFor(tool) == ToolPermission.Full) ? ToolPermission.Full : ToolPermission.Deny;
 
     /// <summary>Both queue URLs set and recognisable as SQS queue URLs (the region is read from them).</summary>
     [JsonIgnore]
