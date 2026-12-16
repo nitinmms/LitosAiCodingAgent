@@ -1,0 +1,280 @@
+@page "/music"
+@implements IDisposable
+
+@* The music trial (docs/ReadMe_VoiceDrive.md §13.7): can Voice Drive start a song in the user's music app, notice
+   when it ends, and still hear "Hey Jarvis" over it? Everything here is also written to the log (Settings → Share log). *@
+
+<div class="top">
+    <div style="display:flex;align-items:center;gap:8px">
+        <a class="icon" href="settings" aria-label="Back">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </a>
+        <h1>Music (trial)</h1>
+    </div>
+</div>
+
+<section class="sec">
+    <h2>1 · Notification access</h2>
+    <div class="row">
+        <div class="lbl">Control what's playing<span class="sub">Lets Voice Drive see the song, pause, skip and start music in your music app. It never reads your notifications.</span></div>
+        <span class="val @(_access ? "ok" : "bad")">@(_access ? "Allowed" : "Not allowed")</span>
+    </div>
+    @if (!_access)
+    {
+        <div class="row col">
+            <div class="rowbtns"><button class="small" @onclick="Grant">Allow</button><button class="small" @onclick="AppInfo">App info</button></div>
+            <span class="sub">If Android says “Restricted setting”: tap App info, then ⋮ (top right) → Allow restricted settings, then tap Allow again. Android asks this of apps not installed from the Play Store.</span>
+        </div>
+    }
+</section>
+
+<section class="sec">
+    <h2>2 · Play a song</h2>
+    <div class="row">
+        <label class="lbl" for="app">Music app<span class="sub">@(_apps.Count == 0 ? "No music apps found" : AppNote())</span></label>
+        <select id="app" value="@_app" @onchange="e => PickApp(e.Value?.ToString())">
+            @foreach (var app in _apps) { <option value="@app.Package">@app.Label</option> }
+        </select>
+    </div>
+    <div class="row col">
+        <label class="lbl" for="song">Song</label>
+        <input id="song" @bind="_query" style="height:44px;border-radius:12px;border:1px solid #2B323D;background:#0F1319;color:#E8EAED;padding:0 12px;font-size:15px" />
+    </div>
+    <div class="row">
+        <label class="lbl" for="how">How to ask<span class="sub">Auto tries each way in turn and logs which worked</span></label>
+        <select id="how" @bind="_method">
+            <option value="@PlayMethod.Auto">Auto</option>
+            <option value="@PlayMethod.Session">Media session</option>
+            <option value="@PlayMethod.Browser">Media browser</option>
+            <option value="@PlayMethod.OpenApp">Open the app</option>
+        </select>
+    </div>
+    <div class="row">
+        <label class="lbl" for="one">Just this song<span class="sub">Pause the app when the song ends, then speak</span></label>
+        <input id="one" type="checkbox" @bind="_justThisSong" />
+    </div>
+    <div class="row col">
+        <div class="rowbtns">
+            <button class="small" disabled="@(_busy || _app is null)" @onclick="() => PlayAsync(0)">Play now</button>
+            <button class="small" disabled="@(_busy || _app is null)" @onclick="() => PlayAsync(10)">@(_countdown > 0 ? $"Playing in {_countdown} s…" : "Play in 10 s (lock the phone)")</button>
+        </div>
+        @if (_result is not null) { <span class="sub">@_result</span> }
+    </div>
+</section>
+
+<section class="sec">
+    <h2>3 · Now playing</h2>
+    @if (Control.Current is { } now)
+    {
+        <div class="row">
+            <div class="lbl">@(now.Title ?? "(no title)")<span class="sub">@(now.Artist is null ? "" : now.Artist + " · ")@AppLabel(now.Package) · @now.State@(now.DurationMs > 0 ? $" · {Time(now.PositionMs)} of {Time(now.DurationMs)}" : "")</span></div>
+        </div>
+    }
+    else
+    {
+        <div class="row"><div class="lbl"><span class="sub">@(_access ? "Nothing reported yet." : "Needs Notification access.")</span></div></div>
+    }
+    <div class="row">
+        <div class="rowbtns">
+            <button class="small" @onclick="Control.Pause">Pause</button>
+            <button class="small" @onclick="Control.Resume">Resume</button>
+            <button class="small" @onclick="Control.Next">Next</button>
+            <button class="small danger" @onclick="Control.StopMusic">Stop</button>
+        </div>
+    </div>
+</section>
+
+<section class="sec">
+    <h2>4 · “@DriveHost.WakeWordSpoken” over the music</h2>
+    <div class="row">
+        <label class="lbl" for="wake">Listen while music plays<span class="sub">@WakeNote()</span></label>
+        <input id="wake" type="checkbox" checked="@_listening" disabled="@Host.Driving" @onchange="e => ToggleWakeAsync((bool)e.Value!)" />
+    </div>
+    @if (_listening || _wakes > 0)
+    {
+        <div class="row"><div class="lbl"><span class="sub">Heard @_wakes time@(_wakes == 1 ? "" : "s")@(_lastScore is null ? "" : $", last score {_lastScore:0.00}"). Each time: the music pauses, the phone answers, and the music carries on.</span></div></div>
+    }
+</section>
+
+@if (_events.Count > 0)
+{
+    <div class="card">
+        <div class="h">What happened</div>
+        @foreach (var line in _events.AsEnumerable().Reverse()) { <div class="line">@line</div> }
+    </div>
+}
+
+@code {
+    const string AppPreference = "music.app";
+    static DriveHost Host => DriveHost.Instance;
+    static MusicControl Control => Host.Music;
+
+    List<MusicApp> _apps = new();
+    string? _app;
+    string _query = "Pal Pal Dil Ke Paas";
+    PlayMethod _method = PlayMethod.Auto;
+    bool _justThisSong = true;
+    bool _access, _busy, _listening;
+    int _countdown, _wakes;
+    float? _lastScore;
+    string? _result;
+    WakeListener? _wake;
+    readonly List<string> _events = new();
+
+    protected override void OnInitialized()
+    {
+        Host.Changed += Refresh;
+        Control.Changed += Refresh;
+        Control.SongEnded += OnSongEnded;
+        _apps = Control.FindApps().ToList();
+        var saved = Preferences.Default.Get<string?>(AppPreference, null);
+        _app = _apps.FirstOrDefault(a => a.Package == saved)?.Package ?? _apps.FirstOrDefault()?.Package;
+        CheckAccess();
+        Host.Log.Write($"Music trial opened. Apps: {string.Join(", ", _apps.Select(a => $"{a.Label} ({a.Package}{(a.OpensFromSearch ? ", search" : "")}{(a.HasBrowser ? ", browser" : "")})"))}.");
+    }
+
+    readonly CancellationTokenSource _closed = new();
+
+    // Notices the user coming back from Android's settings page with access granted.
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (!firstRender) return;
+        _ = Task.Run(async () =>
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+            while (await timer.WaitForNextTickAsync(_closed.Token).ConfigureAwait(false))
+                if (Control.HasAccess != _access)
+                    await InvokeAsync(() => { CheckAccess(); StateHasChanged(); });
+        });
+    }
+
+    void CheckAccess()
+    {
+        _access = Control.HasAccess;
+        if (_access) Control.Start();
+    }
+
+    void Refresh() => InvokeAsync(StateHasChanged);
+
+    void Grant() => Control.OpenAccessSettings();
+
+    void AppInfo() => MainActivity.OpenAppSettings(Platform.CurrentActivity!);
+
+    void PickApp(string? package)
+    {
+        _app = package;
+        if (package is not null) Preferences.Default.Set(AppPreference, package);
+    }
+
+    string AppNote()
+    {
+        var app = _apps.FirstOrDefault(a => a.Package == _app);
+        if (app is null) return "";
+        return (app.OpensFromSearch, app.HasBrowser) switch
+        {
+            (true, true) => "Answers “play from search” and has a media browser",
+            (true, false) => "Answers “play from search”",
+            _ => "Has a media browser only",
+        };
+    }
+
+    string AppLabel(string package) => _apps.FirstOrDefault(a => a.Package == package)?.Label ?? package;
+
+    static string Time(long ms) => $"{ms / 60000}:{ms / 1000 % 60:00}";
+
+    string WakeNote() => Host.Driving
+        ? "Stop the drive first: the drive is already listening."
+        : "Keeps the screen on while this page is open. Play a song loud through the car, then say it.";
+
+    async Task PlayAsync(int delaySeconds)
+    {
+        if (_app is null || string.IsNullOrWhiteSpace(_query)) return;
+        _busy = true;
+        _result = null;
+        CheckAccess();
+        for (_countdown = delaySeconds; _countdown > 0; _countdown--)
+        {
+            StateHasChanged();
+            await Task.Delay(1000);
+        }
+        _result = await Control.PlayAsync(_app, _query.Trim(), _method, _justThisSong);
+        Event(_result);
+        _busy = false;
+        StateHasChanged();
+    }
+
+    void OnSongEnded(string title)
+    {
+        Event($"“{title}” ended" + (_justThisSong ? "; paused the app." : "."));
+        _ = SpeakAsync($"That was {title}. Anything else?");
+        Refresh();
+    }
+
+    async Task ToggleWakeAsync(bool on)
+    {
+        if (!on)
+        {
+            StopWake();
+            return;
+        }
+        if (Host.Driving) return;
+        DeviceDisplay.Current.KeepScreenOn = true;
+        _listening = true;
+        var detector = await Host.GetDetectorAsync();
+        StartWake(detector);
+    }
+
+    void StartWake(Litos.VoiceDrive.Core.WakeWord.WakeWordDetector detector)
+    {
+        if (!_listening) return;
+        _wake = new WakeListener(detector, Host.Settings.WakeThreshold, Host.Log.Write);
+        _wake.Start(
+            score => MainThread.BeginInvokeOnMainThread(() => _ = OnWakeAsync(score, detector)),
+            ex => MainThread.BeginInvokeOnMainThread(() => { Event("Wake word stopped: " + ex.Message); StopWake(); Refresh(); }));
+    }
+
+    async Task OnWakeAsync(float score, Litos.VoiceDrive.Core.WakeWord.WakeWordDetector detector)
+    {
+        _wakes++;
+        _lastScore = score;
+        var wasPlaying = Control.IsPlaying;
+        Event($"Heard “{DriveHost.WakeWordSpoken}” (score {score:0.00}){(wasPlaying ? " over the music" : "")}.");
+        if (wasPlaying) Control.Pause();
+        Refresh();
+        await Task.Delay(400);
+        await SpeakAsync(wasPlaying ? "Yes? This is only a test. Back to your music." : "Yes? This is only a test.");
+        if (wasPlaying) Control.Resume();
+        StartWake(detector);
+    }
+
+    void StopWake()
+    {
+        _listening = false;
+        _wake?.Stop();
+        _wake = null;
+        DeviceDisplay.Current.KeepScreenOn = false;
+    }
+
+    async Task SpeakAsync(string text)
+    {
+        var settings = Host.Settings;
+        var locale = (await TextToSpeech.Default.GetLocalesAsync()).FirstOrDefault(l => $"{l.Language}-{l.Country}".Equals(settings.Language, StringComparison.OrdinalIgnoreCase));
+        await TextToSpeech.Default.SpeakAsync(text, new SpeechOptions { Locale = locale, Rate = settings.SpeechRate });
+    }
+
+    void Event(string text)
+    {
+        _events.Add($"{DateTime.Now:HH:mm:ss}  {text}");
+        if (_events.Count > 12) _events.RemoveAt(0);
+        Host.Log.Write("Music trial: " + text);
+    }
+
+    public void Dispose()
+    {
+        _closed.Cancel();
+        StopWake();
+        Host.Changed -= Refresh;
+        Control.Changed -= Refresh;
+        Control.SongEnded -= OnSongEnded;
+    }
+}

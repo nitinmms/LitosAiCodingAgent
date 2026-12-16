@@ -39,6 +39,12 @@ else
                        placeholder="https://sqs.us-east-1.amazonaws.com/123456789012/litos-voice-replies.fifo" />
             </div>
         </div>
+        <div class="field-row">
+            <div>
+                <label for="voice-files-bucket">Files bucket (files Litos sends to the phone; same region as the queues)</label>
+                <input id="voice-files-bucket" @bind="_filesBucket" autocomplete="off" placeholder="litos-voice-files-…" />
+            </div>
+        </div>
 
         <div class="field-row">
             <button class="primary" @onclick="SaveQueues" disabled="@_busy">Save</button>
@@ -148,6 +154,10 @@ else
                 @RenderPermissionButtons(_config.PermissionFor("write_file"), p => SetToolPermission(p, "write_file", "edit_file"))
             </div>
             <div class="key-row">
+                <label>Send files to the phone</label>
+                @RenderPermissionButtons(_config.PermissionFor(SendToPhoneTool.ToolName), p => SetToolPermission(p, SendToPhoneTool.ToolName))
+            </div>
+            <div class="key-row">
                 <label>Long-term memory</label>
                 @RenderPermissionButtons(_config.MemoryPermission, p => SetToolPermission(p, [.. VoiceConfig.MemoryTools]))
             </div>
@@ -169,6 +179,7 @@ else
     private VoiceConfig _config = VoiceConfig.Empty;
     private string? _requestQueueUrl;
     private string? _replyQueueUrl;
+    private string? _filesBucket;
     private string? _queueMessage;
     private string? _deviceName;
     private string? _phoneKeyId;
@@ -194,6 +205,7 @@ else
             _config = _store.Current;
             _requestQueueUrl = _config.RequestQueueUrl;
             _replyQueueUrl = _config.ReplyQueueUrl;
+            _filesBucket = _config.FilesBucket;
         }
     }
 
@@ -202,7 +214,12 @@ else
         if (_store is null)
             return;
 
-        _store.Update(cfg => cfg with { RequestQueueUrl = _requestQueueUrl?.Trim(), ReplyQueueUrl = _replyQueueUrl?.Trim() });
+        _store.Update(cfg => cfg with
+        {
+            RequestQueueUrl = _requestQueueUrl?.Trim(),
+            ReplyQueueUrl = _replyQueueUrl?.Trim(),
+            FilesBucket = string.IsNullOrWhiteSpace(_filesBucket) ? null : _filesBucket.Trim(),
+        });
         _config = _store.Current;
         _queueMessage = _config.QueuesConfigured
             ? "Saved."

@@ -24,6 +24,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" Version="4.1.100" />
     <PackageReference Include="AWSSDK.SQS" Version="4.1.0.7" />
     <PackageReference Include="OpenAI" Version="2.12.0" />
     <PackageReference Include="QRCoder" Version="1.8.0" />

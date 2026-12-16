@@ -38,6 +38,8 @@ sealed class FakePhoneQueue : IPhoneQueue
     public void Reply(string turnId, string type, int seq, string? text = null) =>
         _replies.Writer.TryWrite(new VoiceReply(VoiceProtocol.Version, type, turnId, seq, text));
 
+    public void Reply(VoiceReply reply) => _replies.Writer.TryWrite(reply);
+
     public async Task SendAsync(VoiceRequest request, CancellationToken ct)
     {
         var attempt = Interlocked.Increment(ref _attempts);

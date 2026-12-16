@@ -13,6 +13,9 @@ namespace Litos.VoiceDrive;
     ConfigurationChanges = ConfigChanges.ScreenSize | ConfigChanges.Orientation | ConfigChanges.UiMode | ConfigChanges.ScreenLayout | ConfigChanges.SmallestScreenSize | ConfigChanges.Density)]
 public class MainActivity : MauiAppCompatActivity
 {
+    /// <summary>The "Litos sent you a file" notification: open the app on its Files screen.</summary>
+    public const string OpenFilesAction = "com.litos.voicedrive.OPEN_FILES";
+
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
@@ -34,6 +37,11 @@ public class MainActivity : MauiAppCompatActivity
     {
         var action = intent?.Action;
         if (action is null || action == Intent.ActionMain) return;
+        if (action == OpenFilesAction)
+        {
+            DriveHost.Instance.RequestPage("files");
+            return;
+        }
         DriveHost.Instance.Log.Write($"Car voice button ({action}).");
         DriveHost.Instance.Press();
     }

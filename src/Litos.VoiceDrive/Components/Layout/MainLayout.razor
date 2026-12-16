@@ -1,3 +1,25 @@
 @inherits LayoutComponentBase
+@implements IDisposable
+@inject NavigationManager Nav
 
 <main>@Body</main>
+
+@code {
+    // Native code (the file notification) can ask for a screen; this is the one place that can navigate.
+    protected override void OnInitialized()
+    {
+        DriveHost.Instance.Changed += GoToPendingPage;
+        GoToPendingPage();
+    }
+
+    void GoToPendingPage()
+    {
+        if (DriveHost.Instance.PendingPage is null) return;
+        InvokeAsync(() =>
+        {
+            if (DriveHost.Instance.TakePendingPage() is { } page) Nav.NavigateTo(page);
+        });
+    }
+
+    public void Dispose() => DriveHost.Instance.Changed -= GoToPendingPage;
+}

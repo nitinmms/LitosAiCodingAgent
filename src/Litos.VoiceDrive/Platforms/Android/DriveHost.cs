@@ -29,6 +29,28 @@ public sealed class DriveHost
     CancellationTokenSource? _stop;
 
     public DriveLog Log { get; } = new();
+
+    /// <summary>Files Litos sent (§13.5): the Files screen's list, kept across drives.</summary>
+    public PhoneFiles Files { get; } = new();
+
+    /// <summary>The music trial (§13.7). Created in InitAsync.</summary>
+    public MusicControl Music { get; private set; } = null!;
+
+    /// <summary>A screen to show once the app is on screen (the file notification asks for "files"); the layout navigates and clears it.</summary>
+    public string? PendingPage { get; private set; }
+
+    public void RequestPage(string page)
+    {
+        PendingPage = page;
+        Changed?.Invoke();
+    }
+
+    public string? TakePendingPage()
+    {
+        var page = PendingPage;
+        PendingPage = null;
+        return page;
+    }
     public VoiceSettings Settings { get; private set; } = new();
     public PhonePairing? Pairing { get; private set; }
     public bool Loaded { get; private set; }
@@ -52,6 +74,9 @@ public sealed class DriveHost
         Settings = VoiceSettings.Load();
         _car = new CarWatcher(_ctx);
         _car.Changed += () => Changed?.Invoke();
+        Files.Init(_ctx, Log.Write);
+        Files.Changed += () => Changed?.Invoke();
+        Music = new MusicControl(_ctx, Log.Write);
         Pairing = await PairingStore.LoadAsync();
         Loaded = true;
         Log.Write($"--- app started. Android {Build.VERSION.Release}, {Build.Manufacturer} {Build.Model}. Paired: {Pairing is not null}.");
@@ -115,9 +140,10 @@ public sealed class DriveHost
             _detector ??= await LoadDetectorAsync();
             using var queue = new SqsPhoneQueue(pairing);
             io = new AndroidVoiceIo(_ctx, _detector, _car, () => Settings, Log.Write);
-            var session = new DriveSession(queue, io, Settings.ToDriveSettings(), pairing.DeviceId, Log.Write);
+            var session = new DriveSession(queue, io, Settings.ToDriveSettings(), pairing.DeviceId, Log.Write, Files.Offer);
             session.Changed += OnDriveEvent;
             _session = session;
+            Files.Announce = session.Announce;
             buttons = new MediaButtons(_ctx, session.Press, Log.Write);
             buttons.Start();
             calls = new CallWatcher(_ctx, session.CallStarted, session.CallEnded, Log.Write);
@@ -132,6 +158,7 @@ public sealed class DriveHost
         }
         finally
         {
+            Files.Announce = null;
             calls?.Stop();
             calls?.Dispose();
             buttons?.Stop();
@@ -207,6 +234,9 @@ public sealed class DriveHost
         Changed?.Invoke();
         return latency;
     }
+
+    /// <summary>The wake-word engine, loaded once. The music trial borrows it while no drive is running.</summary>
+    internal async Task<WakeWordDetector> GetDetectorAsync() => _detector ??= await LoadDetectorAsync();
 
     static async Task<WakeWordDetector> LoadDetectorAsync()
     {

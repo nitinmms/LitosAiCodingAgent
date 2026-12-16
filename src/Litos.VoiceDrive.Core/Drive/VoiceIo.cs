@@ -112,6 +112,22 @@ public static class SpokenLines
     public const string NotAnswering = "Your computer at home isn't answering.";
     public const string TakingAWhile = "This is taking a while. I'll keep going; ask me later.";
 
+    /// <summary>Said once a file Litos sent is saved on the phone: "I've saved the PDF tic tac toe strategy to your phone."</summary>
+    public static string FileSaved(string fileName)
+    {
+        var title = Path.GetFileNameWithoutExtension(fileName).Replace('_', ' ').Replace('-', ' ').Trim();
+        var kind = Path.GetExtension(fileName).ToLowerInvariant() switch
+        {
+            ".pdf" => "PDF",
+            ".xlsx" or ".xls" or ".csv" => "spreadsheet",
+            ".docx" or ".doc" or ".md" or ".txt" => "document",
+            ".pptx" or ".ppt" => "presentation",
+            ".png" or ".jpg" or ".jpeg" or ".gif" or ".webp" => "picture",
+            _ => "file",
+        };
+        return title.Length == 0 ? $"I've saved a {kind} to your phone." : $"I've saved the {kind} {title} to your phone.";
+    }
+
     /// <summary>Shown and logged, never spoken: the call has the car's audio.</summary>
     public const string PausedForCall = "Paused for a phone call.";
 }

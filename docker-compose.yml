@@ -37,6 +37,8 @@ services:
       - src/Litos.Api/.env
     environment:
       POSTGRES_CONNECTION_STRING: "Host=postgres;Database=litos;Username=litos;Password=litos"
+      # Calendar days for conversation_history ("yesterday", "on the 16th"); an IANA zone id.
+      LITOS_TIME_ZONE: Asia/Kolkata
     depends_on:
       postgres:
         condition: service_healthy

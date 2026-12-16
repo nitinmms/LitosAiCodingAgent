@@ -1,4 +1,4 @@
-# Litos Voice Drive — talk to Litos from the car
+﻿# Litos Voice Drive — talk to Litos from the car
 
 **Status:** design 2026-12-14. Steps 1 (AWS) and 2 (contracts + bridge) built and live-checked 2026-12-15 (§13); phone app not started.
 **Builds on:** Litos.Api's channel bridge pattern (`IChannelBridge`, `TelegramBridge`), `AgentWorker`.
@@ -371,7 +371,7 @@ CLI check, first drive: two facts were saved in about 0.4 s each. Second drive, 
 time do I need to drop my kid for her class this weekend" → "seven AM this Saturday … DLF club" in
 about 10 s, recall included; "what cuisine … with my wife" → "Italian" in about 4 s.
 
-### 13.5 Design: files from Litos to the phone (proposed 2026-12-16, not built)
+### 13.5 Files from Litos to the phone (approved and built 2026-12-16; live test waits for the S3 bucket)
 
 In the second car test, Litos made a PDF and then had no way to hand it over. It said "I gave you a
 download link", which nobody can see while driving. The goal: Litos sends a file and the phone keeps
@@ -410,6 +410,70 @@ it, says so, and the user opens it on arrival.
 
 **Not in this step:** sending from Telegram or the web UI to the phone, files from the phone to the PC,
 and a file picker on the phone.
+
+**As built:**
+- PC: `SendToPhoneTool` + `S3PhoneFileStore`. The bucket name is set on `/voice` (`VoiceConfig.FilesBucket`).
+  The "Send files to the phone" row there gates the tool, Full for new configs. `VoiceReply.ForFile` sends the
+  reply with TurnId `file-{fileId}`, seq 0.
+- Phone: `DriveSession` takes an `onFile` callback and `Announce(text)`. An announcement is spoken straight
+  away when waiting, after the current answer in a conversation, and after a call.
+  `PhoneFiles` (Android) downloads with retries until the link expires, keeps an app copy (Open/Share on
+  the new Files screen) plus a MediaStore copy in Download/Litos, posts a notification that opens the
+  Files screen, and records everything in `files.json`.
+- CLI `--drive` downloads files to `%TEMP%/litos-voice-files`.
+- The reply queue keeps messages 15 minutes (§10), so the tool is voice-only by design.
+
+### 13.6 Conversation history (built 2026-12-16)
+
+`conversation_history` (Litos.Api, `History/ConversationHistoryTool.cs`) lets Litos answer "what were we
+talking about yesterday / on the 16th / when did we talk about X". It covers **only the caller's own
+conversations**. The admin's own channels are the admin web chat (`local`), Telegram and voice, since both
+channels belong to the admin who set them up, so a turn on any of the three sees all three. Any other web user
+sees only their own sessions; nobody can list or read another person's. The owner comes from
+`ChannelContext.Owner`, which AgentWorker sets on every turn.
+
+- `list` takes a date range (`today`, `yesterday`, or `YYYY-MM-DD`; default the last 7 days) and an optional
+  `query`. A query with no dates searches the last year.
+- `read` takes an id and returns user and assistant text only, without tool calls or results, in 12k-character
+  pages.
+- Days are calendar days in `LITOS_TIME_ZONE` (docker-compose sets `Asia/Kolkata`).
+- The tool is read-only, so it is ungated.
+
+Live CLI check: "what were we talking about in the car this morning" → a correct summary in about 29 s (memory
+search, list, read); "what did you say about Manchester United" → the right details in about 20 s.
+
+### 13.7 Music trial (built 2026-12-16, not yet tried on the phone)
+
+Goal: "Hey Jarvis, play Pal Pal Dil Ke Paas" starts the song in the user's own music app, through the car like
+any music, and Litos takes back over when the song ends. No in-app YouTube player (YouTube's terms forbid
+background or audio-only playback in other players, and video while driving is unsafe).
+
+The trial is a phone-only screen, Settings → Trials → Music (trial) (`Components/Pages/Music.razor`,
+`Platforms/Android/MusicControl.cs`), to learn what works before building the real thing:
+
+- **Notification access** (granted once) lets the app see and control other apps' media sessions. Granting it
+  needs `MusicListener`, an empty NotificationListenerService. Sideloaded apps on Android 13+ first need
+  App info → ⋮ → Allow restricted settings.
+- **Three ways to ask the app to play**, which Auto tries in order. Each is checked: did the app reach
+  "playing" within 8 s?
+  1. PlayFromSearch on the app's running media session (no screen opens).
+  2. PlayFromSearch through the app's MediaBrowserService, as Android Auto uses it (no screen opens; some apps
+     only accept callers they know).
+  3. The MEDIA_PLAY_FROM_SEARCH intent. This opens the app, and Android may block it while locked.
+  "Play in 10 s" lets the user lock the phone first.
+- **End of song:** the first track playing after the request is the song. A different title, a stop, or a pause
+  within 3 s of the end means it ended. In "just this song" mode the app is paused (autoplay would otherwise
+  continue), and the phone says "That was …. Anything else?".
+- **Wake word over music:** runs the normal WakeListener with the screen kept on. Each wake pauses the music,
+  speaks, and resumes, logging the score.
+
+Everything is written to the drive log (Share log).
+
+If the trial works, the real build would add:
+- a `play_music` tool on the PC
+- a "media" reply to the phone
+- after a song, listening for a follow-up without the wake word
+- music paused while talking during a drive
 
 ## 14. Not in the MVP
 

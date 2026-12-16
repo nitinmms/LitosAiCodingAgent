@@ -13,7 +13,7 @@ namespace Litos.VoiceDrive.Core.Drive;
 /// </summary>
 public sealed class DriveSession
 {
-    enum Trigger { WakeWord, Button }
+    enum Trigger { WakeWord, Button, Announcement }
     enum TurnOutcome { Answered, Interrupted, Failed }
 
     readonly IPhoneQueue _queue;
@@ -21,9 +21,12 @@ public sealed class DriveSession
     readonly DriveSettings _settings;
     readonly string _deviceId;
     readonly Action<string> _log;
+    readonly Action<VoiceFile>? _onFile;
+    readonly ConcurrentQueue<string> _announcements = new();
     readonly ConcurrentDictionary<string, Channel<VoiceReply>> _inboxes = new();
     readonly object _gate = new();
     TaskCompletionSource _buttonWhileWaiting = NewSignal();
+    TaskCompletionSource _announced = NewSignal();
     CancellationTokenSource? _turnCts;
     CancellationTokenSource? _conversationCts;
     CancellationToken _driveCt;
@@ -31,13 +34,28 @@ public sealed class DriveSession
     TaskCompletionSource _callEnded = NewSignal();
     DriveState _state = DriveState.Stopped;
 
-    public DriveSession(IPhoneQueue queue, IVoiceIo io, DriveSettings settings, string deviceId, Action<string>? log = null)
+    /// <param name="onFile">Called (on the polling thread; must not block) for every <c>file</c> reply: a file Litos
+    /// sent to the phone. Files belong to no turn, so they are handed over whenever they arrive.</param>
+    public DriveSession(IPhoneQueue queue, IVoiceIo io, DriveSettings settings, string deviceId, Action<string>? log = null,
+        Action<VoiceFile>? onFile = null)
     {
         _queue = queue;
         _io = io;
         _settings = settings;
         _deviceId = deviceId;
         _log = log ?? (_ => { });
+        _onFile = onFile;
+    }
+
+    /// <summary>
+    /// Something the phone should say on its own at the next quiet moment, e.g. "I've saved … to your phone": straight
+    /// away while waiting for the wake word, after the current answer during a conversation, and after a phone call.
+    /// </summary>
+    public void Announce(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        _announcements.Enqueue(text);
+        lock (_gate) _announced.TrySetResult();
     }
 
     /// <summary>A new session per drive (§6): the PC keeps one transcript per session.</summary>
@@ -202,14 +220,18 @@ public sealed class DriveSession
     async Task<Trigger> WaitForTriggerAsync(CancellationToken ct)
     {
         TaskCompletionSource button;
+        Task announced;
         lock (_gate)
         {
             if (_buttonWhileWaiting.Task.IsCompleted) _buttonWhileWaiting = NewSignal();
             button = _buttonWhileWaiting;
+            if (_announced.Task.IsCompleted) _announced = NewSignal();
+            announced = _announcements.IsEmpty ? _announced.Task : Task.CompletedTask;
         }
+        if (announced.IsCompleted) return Trigger.Announcement;
         using var wakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var wake = _io.WaitForWakeWordAsync(wakeCts.Token);
-        var first = await Task.WhenAny(wake, button.Task);
+        var first = await Task.WhenAny(wake, button.Task, announced);
         if (first == wake)
         {
             await wake; // surfaces a broken wake-word engine, or the drive being stopped
@@ -219,7 +241,7 @@ public sealed class DriveSession
         wakeCts.Cancel();
         try { await wake; } catch (OperationCanceledException) { }
         ct.ThrowIfCancellationRequested();
-        return Trigger.Button;
+        return first == announced ? Trigger.Announcement : Trigger.Button;
     }
 
     async Task ConverseAsync(Trigger trigger, CancellationToken ct)
@@ -234,6 +256,11 @@ public sealed class DriveSession
         await _io.UseCarAudioAsync(ct);
         try
         {
+            if (trigger == Trigger.Announcement)
+            {
+                await SpeakAnnouncementsAsync(ct);
+                return;
+            }
             if (string.IsNullOrWhiteSpace(text))
             {
                 await SpeakAsync(SpokenLines.Yes, ct);
@@ -249,6 +276,7 @@ public sealed class DriveSession
             while (true)
             {
                 var outcome = await RunTurnAsync(text, ct);
+                await SpeakAnnouncementsAsync(ct);
                 TimeSpan window;
                 if (outcome == TurnOutcome.Interrupted) window = _settings.ListenStart;
                 else if (outcome == TurnOutcome.Answered && _settings.FollowUpWindow > TimeSpan.Zero) window = _settings.FollowUpWindow;
@@ -412,6 +440,11 @@ public sealed class DriveSession
             {
                 foreach (var reply in await _queue.ReceiveAsync(ct))
                 {
+                    if (reply.Type == VoiceReplyTypes.File)
+                    {
+                        if (reply.File is { } file) OfferFile(file);
+                        continue;
+                    }
                     if (_inboxes.TryGetValue(reply.TurnId, out var inbox)) inbox.Writer.TryWrite(reply);
                     else _log($"Dropped {reply.Type} for {reply.TurnId}: no longer waiting for that turn.");
                 }
@@ -425,6 +458,29 @@ public sealed class DriveSession
                 _log($"Receiving replies failed: {ex.GetType().Name}: {ex.Message}");
                 try { await Task.Delay(_settings.PollRetryDelay, ct); } catch (OperationCanceledException) { return; }
             }
+        }
+    }
+
+    /// <summary>Speaks every pending announcement. One cut off (a call, the drive stopping) is lost, not repeated.</summary>
+    void OfferFile(VoiceFile file)
+    {
+        _log($"File from Litos: {file.Name} ({file.Size:N0} bytes).");
+        try
+        {
+            _onFile?.Invoke(file);
+        }
+        catch (Exception ex)
+        {
+            _log($"Taking the file failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    async Task SpeakAnnouncementsAsync(CancellationToken ct)
+    {
+        while (_announcements.TryDequeue(out var text))
+        {
+            Raise(DriveEventKind.Notice, text);
+            await SpeakAsync(text, ct);
         }
     }
 

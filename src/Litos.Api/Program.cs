@@ -175,7 +175,16 @@ if (voiceAwsCredentials is not null)
     builder.Services.AddSingleton<VoiceSessionDriver>();
     builder.Services.AddSingleton<SqsBridge>();
     builder.Services.AddSingleton<IChannelBridge>(sp => sp.GetRequiredService<SqsBridge>());
+    // Files for the phone (docs/ReadMe_VoiceDrive.md §13.5). Like SendFileTool it sits in the shared
+    // registry and refuses outside its channel; voice.json gates it on a voice turn.
+    builder.Services.AddSingleton<IPhoneFileStore>(sp => new S3PhoneFileStore(sp.GetRequiredService<VoiceConfigStore>(), voiceAwsCredentials));
+    builder.Services.AddSingleton<ITool, SendToPhoneTool>();
 }
+
+// "What were we talking about yesterday?" over every session in this container (voice, Telegram, web),
+// as the owner asked; read-only, so no channel gates it.
+builder.Services.AddSingleton<ITool>(sp => new Litos.Api.History.ConversationHistoryTool(
+    sp.GetRequiredService<Litos.Agent.Session.ITranscriptStore>()));
 
 // Registered after AddLitosAgent's own LitosSystemPromptProvider, so this decorator is the one
 // AgentLoopFactory resolves; it changes nothing outside a voice turn.

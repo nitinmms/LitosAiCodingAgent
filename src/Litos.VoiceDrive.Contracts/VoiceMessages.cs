@@ -36,11 +36,24 @@ public static class VoiceRequestTypes
     public const string Ping = "ping";
 }
 
-/// <summary>PC → phone, on the replies queue. <see cref="Seq"/> orders the replies of one turn.</summary>
-public sealed record VoiceReply(int V, string Type, string TurnId, int Seq, string? Text)
+/// <summary>
+/// PC → phone, on the replies queue. <see cref="Seq"/> orders the replies of one turn. <see cref="File"/> is
+/// set only on a <see cref="VoiceReplyTypes.File"/> reply, which belongs to no turn: its TurnId is
+/// <c>file-{fileId}</c> and the phone handles it whenever it arrives (docs/ReadMe_VoiceDrive.md §13.5).
+/// </summary>
+public sealed record VoiceReply(int V, string Type, string TurnId, int Seq, string? Text, VoiceFile? File = null)
 {
     public string DeduplicationId => $"{TurnId}:{Seq}";
+
+    public static VoiceReply ForFile(VoiceFile file) =>
+        new(VoiceProtocol.Version, VoiceReplyTypes.File, "file-" + file.FileId, 0, null, file);
 }
+
+/// <summary>
+/// A file Litos sent to the phone: kept in S3 under a private key, fetched with <see cref="Url"/> (a pre-signed GET
+/// that works until <see cref="ExpiresAt"/>, so the phone needs no S3 permission of its own).
+/// </summary>
+public sealed record VoiceFile(string FileId, string Name, long Size, string? ContentType, string Url, DateTimeOffset ExpiresAt);
 
 public static class VoiceReplyTypes
 {
@@ -58,6 +71,9 @@ public static class VoiceReplyTypes
 
     /// <summary>The turn failed or was refused; <see cref="VoiceReply.Text"/> is already fit to speak.</summary>
     public const string Error = "error";
+
+    /// <summary>A file to download and keep; <see cref="VoiceReply.File"/> says where. Not part of any turn.</summary>
+    public const string File = "file";
 }
 
 /// <summary>

@@ -34,7 +34,14 @@ public sealed record VoiceConfig(
             ["shell"] = ToolPermission.Full,
             ["write_file"] = ToolPermission.Full,
             ["edit_file"] = ToolPermission.Full,
+            [SendToPhoneTool.ToolName] = ToolPermission.Full,
         };
+
+    /// <summary>
+    /// The private S3 bucket files for the phone go through (§13.5), in the same region as the queues. Null until
+    /// set on the Voice page; send_to_phone says so instead of failing obscurely.
+    /// </summary>
+    public string? FilesBucket { get; init; }
 
     public static VoiceConfig Empty { get; } =
         new(Enabled: false, RequestQueueUrl: null, ReplyQueueUrl: null, DefaultToolPermissions, Devices: []);

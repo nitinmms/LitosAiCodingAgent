@@ -1,3 +1,4 @@
+using Litos.VoiceDrive.Contracts;
 using System.Diagnostics;
 using System.Threading.Channels;
 using Amazon.Runtime;
@@ -18,7 +19,21 @@ static class DriveMode
         using var stop = new CancellationTokenSource();
         var io = new ConsoleVoiceIo(stop);
         using var queue = new SqsPhoneQueue(pairing, credentials);
-        var session = new DriveSession(queue, io, new DriveSettings(), pairing.DeviceId, m => io.Print($"(log) {m}"));
+        // Files Litos sends (send_to_phone) are downloaded to a temp folder, as the phone would into Download/Litos.
+        var downloads = new List<Task>();
+        DriveSession? current = null;
+        void OnFile(VoiceFile file) => downloads.Add(Task.Run(async () =>
+        {
+            var folder = Path.Combine(Path.GetTempPath(), "litos-voice-files", file.FileId);
+            Directory.CreateDirectory(folder);
+            var path = Path.Combine(folder, Path.GetFileName(file.Name));
+            using var http = new HttpClient();
+            await File.WriteAllBytesAsync(path, await http.GetByteArrayAsync(file.Url));
+            io.Print($"FILE saved: {path} ({new FileInfo(path).Length:N0} bytes)");
+            current?.Announce(SpokenLines.FileSaved(file.Name));
+        }));
+        var session = new DriveSession(queue, io, new DriveSettings(), pairing.DeviceId, m => io.Print($"(log) {m}"), OnFile);
+        current = session;
         session.Changed += e =>
         {
             if (e.Kind == DriveEventKind.State) io.Print($"[{e.State}]");
@@ -27,6 +42,7 @@ static class DriveMode
         };
         io.Print($"Drive {session.SessionId} as {pairing.DeviceId} with profile {profile}. Say \"hey jarvis …\".");
         await session.RunAsync(stop.Token);
+        await Task.WhenAll(downloads);
         return 0;
     }
 

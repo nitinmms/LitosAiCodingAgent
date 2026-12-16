@@ -30,11 +30,12 @@ public sealed class DriveSessionTests
         public FakeVoiceIo Io { get; } = new();
         public DriveSession Session { get; }
         public ConcurrentQueue<DriveEvent> Events { get; } = new();
+        public ConcurrentQueue<VoiceFile> Files { get; } = new();
         public Task Run { get; private set; } = Task.CompletedTask;
 
         public Drive(DriveSettings? settings = null)
         {
-            Session = new DriveSession(Queue, Io, settings ?? Fast, "phone-1");
+            Session = new DriveSession(Queue, Io, settings ?? Fast, "phone-1", onFile: Files.Enqueue);
             Session.Changed += Events.Enqueue;
         }
 
@@ -404,6 +405,103 @@ public sealed class DriveSessionTests
         Assert.Equal(["hello"], drive.Queue.Turns.Select(t => t.Text));
         Assert.DoesNotContain(drive.Events, e => e.Text == SpokenLines.PausedForCall);
     }
+
+    static VoiceFile File(string name) =>
+        new("f-" + name, name, 100, "application/pdf", "https://example/x", DateTimeOffset.UtcNow.AddDays(7));
+
+    [Fact]
+    public async Task FileReply_IsHandedOver_EvenWithNoTurnWaitingForIt()
+    {
+        await using var drive = new Drive().Start();
+        await Wait.Until(() => drive.Session.State == DriveState.Waiting, "waiting");
+
+        drive.Queue.Reply(VoiceReply.ForFile(File("strategy.pdf")));
+        await Wait.Until(() => !drive.Files.IsEmpty, "the file handed over");
+
+        Assert.Equal("strategy.pdf", Assert.Single(drive.Files).Name);
+        Assert.Empty(drive.Io.Spoken); // the receiver announces once it's saved, not the session
+    }
+
+    [Fact]
+    public async Task FileReply_DuringAnAnswer_DoesNotDisturbTheTurn()
+    {
+        await using var drive = new Drive().Start();
+        drive.Queue.Respond = (request, queue) =>
+        {
+            queue.Reply(request.TurnId, VoiceReplyTypes.Ack, 0);
+            if (request.Type != VoiceRequestTypes.Turn) return Task.CompletedTask;
+            queue.Reply(request.TurnId, VoiceReplyTypes.Say, 1, "I'll make the PDF now.");
+            queue.Reply(VoiceReply.ForFile(File("strategy.pdf")));
+            queue.Reply(request.TurnId, VoiceReplyTypes.Say, 2, "It's on its way.");
+            queue.Reply(request.TurnId, VoiceReplyTypes.Done, 3);
+            return Task.CompletedTask;
+        };
+        drive.Io.WillHear("make me a pdf", null);
+
+        drive.Io.SayWakeWord();
+        await drive.BackToWaiting();
+
+        Assert.Equal(["I'll make the PDF now.", "It's on its way."], drive.Io.Spoken);
+        Assert.Single(drive.Files);
+    }
+
+    [Fact]
+    public async Task AnnouncementWhileWaiting_IsSpokenOnTheCar_ThenBackToWaiting()
+    {
+        await using var drive = new Drive().Start();
+        await Wait.Until(() => drive.Io.WakeWaits >= 1 && drive.Session.State == DriveState.Waiting, "waiting");
+
+        drive.Session.Announce("I've saved the PDF strategy to your phone.");
+        await drive.BackToWaiting();
+
+        Assert.Equal(["car on", "say: I've saved the PDF strategy to your phone.", "car off"], drive.Io.Script.Where(s => s != "wake"));
+        Assert.Empty(drive.Queue.Turns);
+    }
+
+    [Fact]
+    public async Task AnnouncementDuringAnAnswer_WaitsForTheAnswerToFinish()
+    {
+        await using var drive = new Drive().Start();
+        drive.Io.SpeakTime = TimeSpan.FromMilliseconds(100);
+        drive.Queue.Respond = Answer((VoiceReplyTypes.Say, "Here is the answer."), (VoiceReplyTypes.Done, null));
+        drive.Io.WillHear("question", null);
+
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Io.Spoken.Contains("Here is the answer."), "the answer starts");
+        drive.Session.Announce("I've saved the file to your phone.");
+        await drive.BackToWaiting();
+
+        var script = drive.Io.Script.ToList();
+        var answer = script.IndexOf("say: Here is the answer.");
+        Assert.Equal("say: I've saved the file to your phone.", script[answer + 1]);
+        Assert.Equal("listen Car: (silence)", script[answer + 2]); // then the follow-up window as usual
+        Assert.Equal(1, drive.Io.Spoken.Count(s => s.Contains("saved")));
+    }
+
+    [Fact]
+    public async Task AnnouncementDuringACall_WaitsUntilTheCallEnds()
+    {
+        await using var drive = new Drive().Start();
+        await Wait.Until(() => drive.Io.WakeWaits >= 1, "waiting");
+        drive.Session.CallStarted();
+        await Task.Delay(30);
+
+        drive.Session.Announce("I've saved the file to your phone.");
+        await Task.Delay(100);
+        Assert.Empty(drive.Io.Spoken);
+
+        drive.Session.CallEnded();
+        await Wait.Until(() => drive.Io.Spoken.Any(), "spoken after the call");
+        await drive.BackToWaiting();
+        Assert.Equal(["I've saved the file to your phone."], drive.Io.Spoken);
+    }
+
+    [Theory]
+    [InlineData("tic-tac-toe-strategy.pdf", "I've saved the PDF tic tac toe strategy to your phone.")]
+    [InlineData("march_sales.xlsx", "I've saved the spreadsheet march sales to your phone.")]
+    [InlineData("photo.jpg", "I've saved the picture photo to your phone.")]
+    [InlineData("archive.zip", "I've saved the file archive to your phone.")]
+    public void FileSavedLine(string name, string expected) => Assert.Equal(expected, SpokenLines.FileSaved(name));
 
     [Fact]
     public async Task ButtonWhileWaiting_StartsAConversation_WithYes()

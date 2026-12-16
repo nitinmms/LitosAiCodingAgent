@@ -1,0 +1,128 @@
+@page "/files"
+@implements IDisposable
+
+<div class="top">
+    <div style="display:flex;align-items:center;gap:8px">
+        <a class="icon" href="" aria-label="Back">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </a>
+        <h1>Files from Litos</h1>
+    </div>
+</div>
+
+@if (_files.Count == 0)
+{
+    <div class="hero">
+        <div class="t">No files yet</div>
+        <div class="s">Ask Litos to send you a file while you drive, for example “make that a PDF and send it to my phone”. It lands here and in Download/Litos.</div>
+    </div>
+}
+else
+{
+    <section class="sec">
+        <h2>@_files.Count file@(_files.Count == 1 ? "" : "s")</h2>
+        @foreach (var file in _files)
+        {
+            <div class="row col">
+                <div class="lbl">@file.Name<span class="sub">@Describe(file)</span></div>
+                @if (file.Status == ReceivedFileStatus.Saved)
+                {
+                    <div class="rowbtns">
+                        <button class="small" @onclick="() => OpenAsync(file)">Open</button>
+                        <button class="small" @onclick="() => ShareAsync(file)">Share</button>
+                        @if (_confirmDelete == file.FileId)
+                        {
+                            <button class="small danger" @onclick="() => Delete(file)">Delete for good</button>
+                            <button class="small" @onclick="() => _confirmDelete = null">Keep</button>
+                        }
+                        else
+                        {
+                            <button class="small danger" @onclick="() => _confirmDelete = file.FileId">Delete</button>
+                        }
+                    </div>
+                }
+                else if (file.Status == ReceivedFileStatus.Failed)
+                {
+                    <div class="rowbtns"><button class="small danger" @onclick="() => Delete(file)">Remove</button></div>
+                }
+            </div>
+        }
+    </section>
+    @if (_problem is not null)
+    {
+        <div class="warn">@_problem</div>
+    }
+}
+
+@code {
+    static PhoneFiles Store => DriveHost.Instance.Files;
+    List<ReceivedFile> _files = new();
+    string? _confirmDelete;
+    string? _problem;
+
+    protected override void OnInitialized()
+    {
+        DriveHost.Instance.Changed += Refresh;
+        Refresh();
+    }
+
+    void Refresh() => InvokeAsync(() =>
+    {
+        _files = Store.Files.ToList();
+        StateHasChanged();
+    });
+
+    static string Describe(ReceivedFile file)
+    {
+        var when = file.ReceivedAt.ToLocalTime().ToString("d MMM, HH:mm");
+        return file.Status switch
+        {
+            ReceivedFileStatus.Saved => $"{Size(file.Size)} · {when} · also in Download/Litos",
+            ReceivedFileStatus.Downloading => file.Problem is null
+                ? $"Downloading… · {when}"
+                : $"Waiting for signal to download · {when}",
+            _ => $"Couldn't download: {file.Problem}",
+        };
+    }
+
+    static string Size(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{bytes / 1024.0:0} KB",
+        _ => $"{bytes / (1024.0 * 1024):0.0} MB",
+    };
+
+    async Task OpenAsync(ReceivedFile file)
+    {
+        try
+        {
+            _problem = null;
+            await Store.OpenAsync(file);
+        }
+        catch (Exception ex)
+        {
+            _problem = $"No app on this phone opens {file.Name}: {ex.Message}";
+        }
+    }
+
+    async Task ShareAsync(ReceivedFile file)
+    {
+        try
+        {
+            _problem = null;
+            await Store.ShareAsync(file);
+        }
+        catch (Exception ex)
+        {
+            _problem = ex.Message;
+        }
+    }
+
+    void Delete(ReceivedFile file)
+    {
+        _confirmDelete = null;
+        Store.Delete(file.FileId);
+    }
+
+    public void Dispose() => DriveHost.Instance.Changed -= Refresh;
+}
