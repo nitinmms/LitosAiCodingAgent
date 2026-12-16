@@ -76,7 +76,7 @@ public sealed class VoiceSessionDriver(
         if (outcome == TurnOutcome.Started && events is not null)
         {
             _active[request.SessionId] = turn;
-            turn.Streaming = StreamRepliesAsync(request.SessionId, turn, events);
+            turn.Streaming = StreamRepliesAsync(request.SessionId, turn, events, request.Text);
             return;
         }
 
@@ -95,9 +95,9 @@ public sealed class VoiceSessionDriver(
         await SendAsync(request.SessionId, new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Done, request.TurnId, 1, null), ct);
     }
 
-    private async Task StreamRepliesAsync(string sessionId, ActiveVoiceTurn turn, ChannelReader<AgentEvent> events)
+    private async Task StreamRepliesAsync(string sessionId, ActiveVoiceTurn turn, ChannelReader<AgentEvent> events, string? request)
     {
-        var composer = new VoiceReplyComposer(_clock);
+        var composer = new VoiceReplyComposer(_clock, request);
         try
         {
             await foreach (var evt in events.ReadAllAsync(CancellationToken.None))

@@ -442,6 +442,22 @@ sees only their own sessions; nobody can list or read another person's. The owne
 Live CLI check: "what were we talking about in the car this morning" → a correct summary in about 29 s (memory
 search, list, read); "what did you say about Manchester United" → the right details in about 20 s.
 
+### 13.6a Progress lines on long tasks (2026-12-16)
+
+The first file test made a PDF in about eight shell steps, and the phone said "Let me work that out." five
+times. Now (`VoiceReplyComposer`, `ToolLines`):
+
+- **One line per kind of step.** Each kind of tool step gets its own line once per turn. Running commands and
+  writing files count as one kind.
+- **Progress lines after that.** Later steps get progress lines that take turns and are at least 12 s apart.
+- **They name what's being made.** The subject comes from the user's own request (PDF, spreadsheet, slides,
+  chart, picture, document), for example: "Working on the PDF now.", "Still working on the PDF.",
+  "The PDF is coming along.", "Making progress on the PDF."
+- **Sending is always announced:** "Sending the PDF to your phone now."
+- **Memory and conversation history** have their own lines.
+
+Live check: "Let me check what I remember.", then four progress lines over about 85 s, then the send.
+
 ### 13.7 Music trial (built 2026-12-16, not yet tried on the phone)
 
 Goal: "Hey Jarvis, play Pal Pal Dil Ke Paas" starts the song in the user's own music app, through the car like

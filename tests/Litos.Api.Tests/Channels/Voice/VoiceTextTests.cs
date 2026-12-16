@@ -202,6 +202,97 @@ public class VoiceReplyComposerTests
         Assert.Equal([new ComposedReply(VoiceReplyTypes.Tool, "Let me work that out.")], composer.OnEvent(Tool("shell")));
     }
 
+    private string? Line(VoiceReplyComposer composer, string tool, int afterSeconds)
+    {
+        _now = _now.AddSeconds(afterSeconds);
+        return composer.OnEvent(Tool(tool)).SingleOrDefault()?.Text;
+    }
+
+    [Fact]
+    public void LongPdfTask_SaysProgressOnThePdf_NotTheSameLineEveryStep()
+    {
+        // The 2026-12-16 file test: eight steps about 9 s apart, then the send.
+        var composer = new VoiceReplyComposer(() => _now,
+            "make a one page PDF with five quick tips for staying alert on a long drive and send it to my phone");
+
+        string?[] said =
+        [
+            Line(composer, "shell", 0),
+            Line(composer, "shell", 9),
+            Line(composer, "shell", 9),
+            Line(composer, "write_file", 9),
+            Line(composer, "shell", 9),
+            Line(composer, "shell", 9),
+            Line(composer, "shell", 9),
+            Line(composer, "send_to_phone", 2),
+        ];
+
+        string?[] expected =
+        [
+            "Working on the PDF now.",
+            null,
+            "Still working on the PDF.",
+            null,
+            "The PDF is coming along.",
+            null,
+            "Making progress on the PDF.",
+            "Sending the PDF to your phone now.",
+        ];
+        Assert.Equal((IEnumerable<string?>)expected, said);
+    }
+
+    [Fact]
+    public void ProgressLines_WithNoSubject_TakeTurns()
+    {
+        var composer = Create();
+
+        Assert.Equal("Let me work that out.", Line(composer, "shell", 0));
+        Assert.Equal("Still working on it.", Line(composer, "shell", 12));
+        Assert.Equal("Making progress.", Line(composer, "edit_file", 12));
+        Assert.Equal("Still on it, thanks for waiting.", Line(composer, "shell", 12));
+        Assert.Equal("Still working on it.", Line(composer, "shell", 12));
+    }
+
+    [Fact]
+    public void ANewKindOfStep_GetsItsOwnLine_AfterTheShortGap()
+    {
+        var composer = new VoiceReplyComposer(() => _now, "make a spreadsheet of my fuel costs");
+
+        Assert.Equal("Working on the spreadsheet now.", Line(composer, "shell", 0));
+        Assert.Equal("Let me look that up.", Line(composer, "web_search", 6));
+        Assert.Null(Line(composer, "web_search", 6));
+        Assert.Equal("Still working on the spreadsheet.", Line(composer, "shell", 6));
+    }
+
+    [Fact]
+    public void AMemoryCheckFirst_StillNamesThePdf_OnTheFirstWorkingStep()
+    {
+        var composer = new VoiceReplyComposer(() => _now, "make a PDF with three tips for driving in heavy rain");
+
+        Assert.Equal("Let me check what I remember.", Line(composer, "mcp__memory__memory_search", 0));
+        Assert.Equal("Working on the PDF now.", Line(composer, "shell", 12));
+        Assert.Equal("Still working on the PDF.", Line(composer, "shell", 12));
+    }
+
+    [Theory]
+    [InlineData("conversation_history", "Let me look back at our conversations.")]
+    [InlineData("mcp__memory__memory_search", "Let me check what I remember.")]
+    [InlineData("mcp__memory__memory_store", "Let me remember that.")]
+    [InlineData("send_to_phone", "Sending it to your phone now.")]
+    [InlineData("some_new_tool", "One moment.")]
+    public void ToolLines_ForOtherTools(string tool, string line) => Assert.Equal(line, ToolLines.For(tool));
+
+    [Theory]
+    [InlineData("make a PDF of that and send it to me", "the PDF")]
+    [InlineData("put my fuel costs in an Excel sheet", "the spreadsheet")]
+    [InlineData("can you make slides for Monday?", "the slides")]
+    [InlineData("draw a chart of the rupee this year", "the chart")]
+    [InlineData("write a letter to the school", "the document")]
+    [InlineData("what's the weather in Pune", null)]
+    [InlineData("tell me about the wordle craze", null)] // whole words only
+    [InlineData(null, null)]
+    public void SubjectOf_ReadsWhatIsBeingMade(string? request, string? subject) => Assert.Equal(subject, ToolLines.SubjectOf(request));
+
     [Fact]
     public void Error_SaysTheFixedErrorText()
     {
