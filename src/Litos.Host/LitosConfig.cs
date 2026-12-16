@@ -209,6 +209,22 @@ public sealed record LitosConfig(
         Write(config with { LastSessionId = sessionId });
     }
 
+    /// <summary>
+    /// Records the provider and model a face should start with next time, and changes nothing else in
+    /// the file. Unlike <see cref="Save"/>, it never writes API keys: the in-memory config holds keys read
+    /// from environment variables too, and Litos.Api (in Docker, keys from its .env) must not copy those
+    /// into config.json on its data volume. An unreadable config.json is left alone.
+    /// </summary>
+    public static void SaveDefaultModel(string provider, string? model)
+    {
+        var onDisk = LoadFromDisk();
+        if (onDisk is null && File.Exists(ConfigFilePath))
+            return;
+
+        var config = onDisk ?? new LitosConfig(DefaultProvider: provider, DefaultModel: null, LastWorkingDirectory: null, ApiKeys: new Dictionary<string, string>());
+        Write(config with { DefaultProvider = provider, DefaultModel = string.IsNullOrEmpty(model) ? null : model });
+    }
+
     private static void Write(LitosConfig config)
     {
         var directory = Path.GetDirectoryName(ConfigFilePath)!;

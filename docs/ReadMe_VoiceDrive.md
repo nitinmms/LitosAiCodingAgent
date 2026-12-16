@@ -371,6 +371,46 @@ CLI check, first drive: two facts were saved in about 0.4 s each. Second drive, 
 time do I need to drop my kid for her class this weekend" → "seven AM this Saturday … DLF club" in
 about 10 s, recall included; "what cuisine … with my wife" → "Italian" in about 4 s.
 
+### 13.5 Design: files from Litos to the phone (proposed 2026-12-16, not built)
+
+In the second car test, Litos made a PDF and then had no way to hand it over. It said "I gave you a
+download link", which nobody can see while driving. The goal: Litos sends a file and the phone keeps
+it, says so, and the user opens it on arrival.
+
+**Flow**
+1. On a voice turn Litos calls a new tool, `send_to_phone(path)`. The file must be under the
+   workspace, at most 25 MB.
+2. The PC uploads it to a private S3 bucket under `files/{deviceId}/{fileId}/{name}`, with server-side
+   encryption.
+3. The PC creates a pre-signed GET URL valid for 7 days.
+4. The PC sends a new reply type on the existing reply queue:
+   `{type:"file", fileId, name, size, mime, url, expiresAt}`.
+5. The tool returns at once with "sending to the phone; the phone says when it's saved", so Litos says
+   "I'm sending it to your phone" rather than claiming it arrived.
+6. The phone handles `file` replies outside the turn inbox (`DriveSession.PollAsync` hands them to a
+   file receiver), so a file is never dropped as "no longer waiting for that turn". It keeps a small
+   list of pending downloads in Preferences, so a download survives a restart. A repeated `fileId`
+   is ignored.
+7. The phone downloads with retries and saves through MediaStore to `Download/Litos/`. That needs no
+   storage permission on Android 10+.
+8. Then the phone speaks "I've saved ‹name› to your phone". If Litos is mid-answer, the line waits for
+   the next pause. The phone also posts a notification that opens the file.
+9. The app's home screen gets a Files list.
+
+**AWS (the user runs it, as in §10)**
+- A bucket with public access blocked and a lifecycle rule that deletes objects after 7 days.
+- `s3:PutObject` on `files/*` for the PC user.
+- The phone user gets nothing: the pre-signed URL carries the access.
+
+**Rules**
+- The URL is a bearer link. It only travels inside the reply queue, which only the paired phone reads.
+- The tool is gated like the others: a "Send files to the phone" row on `/voice`, Full by default.
+- A file sent while no drive is running waits in the reply queue and arrives at the next Start.
+  That holds as long as the queue's message retention is longer than the gap.
+
+**Not in this step:** sending from Telegram or the web UI to the phone, files from the phone to the PC,
+and a file picker on the phone.
+
 ## 14. Not in the MVP
 
 A trained "Litos" wake word (the MVP uses "Hey Jarvis"), interrupting Litos by voice (barge-in), Android Auto, spoken approvals for MCP tools, photos or files

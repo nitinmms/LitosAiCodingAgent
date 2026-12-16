@@ -25,6 +25,10 @@ public sealed class DriveSession
     readonly object _gate = new();
     TaskCompletionSource _buttonWhileWaiting = NewSignal();
     CancellationTokenSource? _turnCts;
+    CancellationTokenSource? _conversationCts;
+    CancellationToken _driveCt;
+    bool _onCall;
+    TaskCompletionSource _callEnded = NewSignal();
     DriveState _state = DriveState.Stopped;
 
     public DriveSession(IPhoneQueue queue, IVoiceIo io, DriveSettings settings, string deviceId, Action<string>? log = null)
@@ -65,8 +69,43 @@ public sealed class DriveSession
         }
     }
 
+    /// <summary>True between <see cref="CallStarted"/> and <see cref="CallEnded"/>.</summary>
+    public bool OnCall { get { lock (_gate) return _onCall; } }
+
+    /// <summary>
+    /// A phone call is ringing or in progress. Whatever the drive was doing stops at once: speech and listening are
+    /// cut, the PC is told to cancel the turn, and the car's hands-free link is let go so the call can have it.
+    /// Nothing listens, not even for the wake word, until <see cref="CallEnded"/>. A repeat call is a no-op.
+    /// </summary>
+    public void CallStarted()
+    {
+        lock (_gate)
+        {
+            if (_onCall) return;
+            _onCall = true;
+            _callEnded = NewSignal();
+            _conversationCts?.Cancel();
+        }
+        _log("Phone call: Litos paused.");
+    }
+
+    /// <summary>The call is over: back to waiting for the wake word. A no-op if no call was going on.</summary>
+    public void CallEnded()
+    {
+        TaskCompletionSource ended;
+        lock (_gate)
+        {
+            if (!_onCall) return;
+            _onCall = false;
+            ended = _callEnded;
+        }
+        _log("Phone call ended: waiting for the wake word again.");
+        ended.TrySetResult();
+    }
+
     public async Task RunAsync(CancellationToken ct)
     {
+        _driveCt = ct;
         using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var poller = Task.Run(() => PollAsync(pollCts.Token), CancellationToken.None);
         _ = PingAsync(ct);
@@ -76,16 +115,31 @@ public sealed class DriveSession
             {
                 ct.ThrowIfCancellationRequested();
                 SetState(DriveState.Waiting);
+                await WaitWhileOnCallAsync(ct);
+                using var conversation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                lock (_gate)
+                {
+                    _conversationCts = conversation;
+                    if (_onCall) conversation.Cancel(); // a call that began between the two lines above
+                }
                 try
                 {
-                    var trigger = await WaitForTriggerAsync(ct);
-                    await ConverseAsync(trigger, ct);
+                    var trigger = await WaitForTriggerAsync(conversation.Token);
+                    await ConverseAsync(trigger, conversation.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && conversation.IsCancellationRequested)
+                {
+                    // A phone call cut in (CallStarted); the loop now waits for it to end.
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                 {
                     // One broken exchange, or a microphone that wouldn't open, must not end the drive.
                     _log($"Conversation failed: {ex.GetType().Name}: {ex.Message}");
                     await Task.Delay(_settings.PollRetryDelay, ct);
+                }
+                finally
+                {
+                    lock (_gate) _conversationCts = null;
                 }
             }
         }
@@ -131,6 +185,18 @@ public sealed class DriveSession
         {
             _inboxes.TryRemove(turnId, out _);
         }
+    }
+
+    async Task WaitWhileOnCallAsync(CancellationToken ct)
+    {
+        Task ended;
+        lock (_gate)
+        {
+            if (!_onCall) return;
+            ended = _callEnded.Task;
+        }
+        Raise(DriveEventKind.Notice, SpokenLines.PausedForCall);
+        await ended.WaitAsync(ct);
     }
 
     async Task<Trigger> WaitForTriggerAsync(CancellationToken ct)
@@ -277,6 +343,12 @@ public sealed class DriveSession
             Raise(DriveEventKind.Notice, "Stopped.");
             await SendCancelAsync(turnId, ct);
             return TurnOutcome.Interrupted;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested && !_driveCt.IsCancellationRequested)
+        {
+            // A phone call: the PC needn't keep working on an answer nobody will hear.
+            await SendCancelAsync(turnId, _driveCt);
+            throw;
         }
         finally
         {

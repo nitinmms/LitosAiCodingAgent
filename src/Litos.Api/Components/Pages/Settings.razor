@@ -117,7 +117,8 @@
             await LoadModelsAsync(provider);
             _selectedModel = Worker.Model ?? _selectedModel;
             _modelInput = _selectedModel;
-            _providerMessage = $"Switched to provider '{provider}', model '{_selectedModel}'.";
+            LitosConfig.SaveDefaultModel(provider, _selectedModel);
+            _providerMessage = $"Switched to provider '{provider}', model '{_selectedModel}'. Kept after a restart.";
         }
         catch (Exception ex)
         {
@@ -140,7 +141,9 @@
         var contextLength = _models.FirstOrDefault(m => m.Id == _modelInput)?.ContextLength;
         Worker.SetModel(_modelInput, contextLength);
         _selectedModel = _modelInput;
-        _providerMessage = $"Switched to model '{_selectedModel}'.";
+        // Saved so a container restart starts on this model, not on whatever the provider's list puts first.
+        LitosConfig.SaveDefaultModel(Worker.ProviderName, _selectedModel);
+        _providerMessage = $"Switched to model '{_selectedModel}'. Kept after a restart.";
     }
 
     private void SaveKeys()

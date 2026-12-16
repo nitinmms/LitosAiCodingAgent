@@ -195,6 +195,51 @@ public class PersistedModelSelectionTests : IDisposable
     }
 
     [Fact]
+    public void SaveDefaultModel_ChangesOnlyProviderAndModel_AndWritesNoKeys()
+    {
+        (Config(defaultModel: "model-z") with { LastWorkingDirectory = "/work" }).Save();
+        LitosConfig.SaveLastSessionId("s1");
+        var keysBefore = LitosConfigOnDiskKeys(); // Save() wrote the one key it had
+
+        LitosConfig.SaveDefaultModel("openai", "gpt-4.1-mini");
+
+        var saved = LitosConfig.Load();
+        Assert.Equal("openai", saved.DefaultProvider);
+        Assert.Equal("gpt-4.1-mini", saved.DefaultModel);
+        Assert.Equal("/work", saved.LastWorkingDirectory);
+        Assert.Equal("s1", saved.LastSessionId);
+        Assert.Equal(keysBefore, LitosConfigOnDiskKeys());
+    }
+
+    [Fact]
+    public void SaveDefaultModel_CreatesAFileWithNoKeys_WhenThereIsNone()
+    {
+        LitosConfig.SaveDefaultModel("openai", "gpt-4.1-mini");
+
+        Assert.Equal("gpt-4.1-mini", LitosConfig.Load().DefaultModel);
+        Assert.Equal(0, LitosConfigOnDiskKeys());
+    }
+
+    [Fact]
+    public void SaveDefaultModel_LeavesAnUnreadableFileAlone()
+    {
+        File.WriteAllText(_scratchConfigFilePath, "{ not json");
+
+        LitosConfig.SaveDefaultModel("openai", "gpt-4.1-mini");
+
+        Assert.Equal("{ not json", File.ReadAllText(_scratchConfigFilePath));
+    }
+
+    private int LitosConfigOnDiskKeys()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(_scratchConfigFilePath));
+        foreach (var property in doc.RootElement.EnumerateObject())
+            if (string.Equals(property.Name, "ApiKeys", StringComparison.OrdinalIgnoreCase) && property.Value.ValueKind == System.Text.Json.JsonValueKind.Object)
+                return property.Value.EnumerateObject().Count();
+        return 0;
+    }
+
+    [Fact]
     public void SaveLastSessionId_LeavesAnUnreadableFileAlone()
     {
         File.WriteAllText(_scratchConfigFilePath, "{ not json");

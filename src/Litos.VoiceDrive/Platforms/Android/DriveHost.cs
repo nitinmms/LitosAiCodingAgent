@@ -109,6 +109,7 @@ public sealed class DriveHost
         _stop = stop;
         AndroidVoiceIo? io = null;
         MediaButtons? buttons = null;
+        CallWatcher? calls = null;
         try
         {
             _detector ??= await LoadDetectorAsync();
@@ -119,6 +120,8 @@ public sealed class DriveHost
             _session = session;
             buttons = new MediaButtons(_ctx, session.Press, Log.Write);
             buttons.Start();
+            calls = new CallWatcher(_ctx, session.CallStarted, session.CallEnded, Log.Write);
+            calls.Start();
             Log.Write($"Drive started, session {session.SessionId}.");
             await session.RunAsync(stop.Token);
         }
@@ -129,6 +132,8 @@ public sealed class DriveHost
         }
         finally
         {
+            calls?.Stop();
+            calls?.Dispose();
             buttons?.Stop();
             io?.Dispose();
             _session = null;

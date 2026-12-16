@@ -7,7 +7,10 @@ namespace Litos.VoiceDrive;
 
 /// <summary>
 /// Steering-wheel buttons. In the car test only Next and Previous reached the phone (volume stays in the car, and
-/// the call button goes to the phone's call handling), so every media key counts as one press of the Talk button.
+/// the call button goes to the phone's call handling). Next, Previous, Play/Pause and the headset button count as one
+/// press of the Talk button. Plain Play and Pause do not: in the second car test the car sent MediaPlay by itself a
+/// dozen times, usually just as Litos started speaking (the car resuming "music" when the hands-free link switched),
+/// and each one cut the answer off. Those are swallowed and only logged.
 /// Android sends media keys to the app that last played media, hence the half second of silence on start. If a
 /// music app on the phone plays afterwards, the keys go to it instead.
 /// </summary>
@@ -64,14 +67,24 @@ sealed class MediaButtons
     sealed class Callback(MediaButtons owner) : MediaSession.Callback
     {
         static readonly Keycode[] Talk =
-            [Keycode.MediaNext, Keycode.MediaPrevious, Keycode.MediaPlayPause, Keycode.MediaPlay, Keycode.MediaPause, Keycode.Headsethook];
+            [Keycode.MediaNext, Keycode.MediaPrevious, Keycode.MediaPlayPause, Keycode.Headsethook];
+
+        // Sent by the car on its own; claimed (so no other app starts playing) but never a press.
+        static readonly Keycode[] Ignored = [Keycode.MediaPlay, Keycode.MediaPause];
 
         public override bool OnMediaButtonEvent(Intent mediaButtonIntent)
         {
 #pragma warning disable CA1422, CS0618
             var key = mediaButtonIntent.GetParcelableExtra(Intent.ExtraKeyEvent) as KeyEvent;
 #pragma warning restore CA1422, CS0618
-            if (key is null || !Talk.Contains(key.KeyCode)) return false;
+            if (key is null) return false;
+            if (Ignored.Contains(key.KeyCode))
+            {
+                if (key.Action == KeyEventActions.Down && key.RepeatCount == 0)
+                    owner._log($"Ignored {key.KeyCode} from the car.");
+                return true;
+            }
+            if (!Talk.Contains(key.KeyCode)) return false;
             if (key.Action == KeyEventActions.Down && key.RepeatCount == 0)
             {
                 owner._log($"Steering-wheel button: {key.KeyCode}.");

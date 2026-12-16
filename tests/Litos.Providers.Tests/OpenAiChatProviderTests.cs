@@ -299,6 +299,45 @@ public class OpenAiChatProviderTests
         Assert.All(models, m => Assert.False(m.IsDefault));
     }
 
+    /// <summary>The live list once put gpt-realtime-2.1-mini first; it became the default after a restart and
+    /// failed every turn. Non-chat models are left out, and the order no longer depends on OpenAI's.</summary>
+    [Fact]
+    public async Task ListModelsAsync_LeavesOutNonChatModels_AndSortsById()
+    {
+        var (provider, handler) = CreateProvider();
+        handler.Enqueue(FakeHttpMessageHandler.JsonResponse("""
+            {
+              "object": "list",
+              "data": [
+                { "id": "gpt-realtime-2.1-mini", "object": "model", "created": 1, "owned_by": "openai" },
+                { "id": "gpt-5.4-2026-03-05", "object": "model", "created": 1, "owned_by": "openai" },
+                { "id": "gpt-live-transcribe", "object": "model", "created": 1, "owned_by": "openai" },
+                { "id": "gpt-image-2.5-sunburst", "object": "model", "created": 1, "owned_by": "openai" },
+                { "id": "gpt-4o-mini-tts", "object": "model", "created": 1, "owned_by": "openai" },
+                { "id": "gpt-4o-audio-preview", "object": "model", "created": 1, "owned_by": "openai" },
+                { "id": "gpt-4o-search-preview", "object": "model", "created": 1, "owned_by": "openai" },
+                { "id": "gpt-3.5-turbo-instruct", "object": "model", "created": 1, "owned_by": "openai" },
+                { "id": "gpt-4.1-mini", "object": "model", "created": 1, "owned_by": "openai" },
+                { "id": "o4-mini", "object": "model", "created": 1, "owned_by": "openai" }
+              ]
+            }
+            """));
+
+        var models = await provider.ListModelsAsync(CancellationToken.None);
+
+        Assert.Equal(["gpt-4.1-mini", "gpt-5.4-2026-03-05", "o4-mini"], models.Select(m => m.Id));
+    }
+
+    [Theory]
+    [InlineData("gpt-5.2", true)]
+    [InlineData("chatgpt-4o-latest", true)]
+    [InlineData("o3", true)]
+    [InlineData("gpt-realtime-2025-08-28", false)]
+    [InlineData("gpt-4o-transcribe", false)]
+    [InlineData("text-embedding-3-small", false)]
+    [InlineData("omni-moderation-latest", false)]
+    public void IsChatModel(string id, bool expected) => Assert.Equal(expected, OpenAiChatProvider.IsChatModel(id));
+
     // ---- Usage under prompt caching (CLAUDE.md, token accounting) ----
 
     /// <summary>OpenAI's input count includes what its prompt cache served; Litos keeps that apart.</summary>

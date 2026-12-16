@@ -111,4 +111,7 @@ public static class SpokenLines
     public const string StillTrying = "Still trying to reach your computer.";
     public const string NotAnswering = "Your computer at home isn't answering.";
     public const string TakingAWhile = "This is taking a while. I'll keep going; ask me later.";
+
+    /// <summary>Shown and logged, never spoken: the call has the car's audio.</summary>
+    public const string PausedForCall = "Paused for a phone call.";
 }

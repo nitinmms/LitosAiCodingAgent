@@ -19,8 +19,11 @@ public sealed class OpenAiChatProvider(OpenAIClient client, OpenRouterModelCatal
     public async Task<IReadOnlyList<ModelInfo>> ListModelsAsync(CancellationToken ct)
     {
         var models = await client.GetOpenAIModelClient().GetModelsAsync(ct);
+        // Sorted: OpenAI returns its list in a different order on each call, and a face with no saved model
+        // takes the first entry, so an unsorted list made the default model change with every restart.
         var relevant = models.Value
-            .Where(m => m.Id.Contains("gpt") || m.Id.Contains("o1") || m.Id.Contains("o3") || m.Id.Contains("o4"))
+            .Where(m => IsChatModel(m.Id))
+            .OrderBy(m => m.Id, StringComparer.Ordinal)
             .ToList();
 
         var result = new List<ModelInfo>(relevant.Count);
@@ -30,6 +33,20 @@ public sealed class OpenAiChatProvider(OpenAIClient client, OpenRouterModelCatal
             result.Add(new ModelInfo(m.Id, m.Id, IsDefault: false, ContextLength: contextLength));
         }
         return result;
+    }
+
+    // Words in the ids of OpenAI models that can't hold a text chat through the Responses API. A realtime
+    // model (gpt-realtime-2.1-mini) once came first in the list, became Litos.Api's default after a restart,
+    // and failed every voice turn within seconds.
+    static readonly string[] NotChatMarkers =
+        ["realtime", "audio", "transcribe", "tts", "speech", "live", "image", "search", "embedding", "moderation", "instruct"];
+
+    /// <summary>A GPT or o-series model that takes text chat; audio, image, search and other special models are left out.</summary>
+    public static bool IsChatModel(string id)
+    {
+        var lower = id.ToLowerInvariant();
+        var family = lower.Contains("gpt") || lower.StartsWith("o1") || lower.StartsWith("o3") || lower.StartsWith("o4");
+        return family && !NotChatMarkers.Any(lower.Contains);
     }
 
     public async IAsyncEnumerable<AgentEvent> StreamAsync(ChatRequest request, [EnumeratorCancellation] CancellationToken ct)

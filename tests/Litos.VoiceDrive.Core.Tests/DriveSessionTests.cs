@@ -332,6 +332,80 @@ public sealed class DriveSessionTests
     }
 
     [Fact]
+    public async Task CallWhileSpeaking_CutsOff_CancelsOnThePc_ReleasesTheCar_AndListensForNothingUntilItEnds()
+    {
+        await using var drive = new Drive().Start();
+        drive.Io.SpeakTime = TimeSpan.FromMilliseconds(400);
+        drive.Queue.Respond = Answer((VoiceReplyTypes.Say, "A very long answer."), (VoiceReplyTypes.Done, null));
+        drive.Io.WillHear("first question");
+
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Io.Spoken.Contains("A very long answer."), "the answer starts");
+        drive.Session.CallStarted();
+        await Wait.Until(() => drive.Events.Any(e => e.Kind == DriveEventKind.Notice && e.Text == SpokenLines.PausedForCall), "paused");
+
+        Assert.True(drive.Session.OnCall);
+        Assert.False(drive.Io.CarOn);
+        var script = drive.Io.Script.ToList();
+        Assert.Equal("speech cut off", script[script.IndexOf("say: A very long answer.") + 1]);
+        Assert.Equal("car off", script[^1]);
+        var cancel = Assert.Single(drive.Queue.Sent, r => r.Type == VoiceRequestTypes.Cancel);
+        Assert.Equal(drive.Queue.Turns.Single().TurnId, cancel.TurnId);
+        Assert.DoesNotContain(SpokenLines.PausedForCall, drive.Io.Spoken); // shown and logged, never spoken
+
+        await Task.Delay(150); // a whole follow-up window and more: still nothing listening
+        Assert.Equal(1, drive.Io.WakeWaits);
+        Assert.Equal(script.Count, drive.Io.Script.Count);
+
+        drive.Session.CallEnded();
+        await Wait.Until(() => drive.Io.WakeWaits >= 2, "waiting for the wake word again");
+        Assert.False(drive.Session.OnCall);
+    }
+
+    [Fact]
+    public async Task CallWhileWaiting_StopsTheWakeWord_IgnoresTheButton_AndCarriesOnAfterwards()
+    {
+        await using var drive = new Drive().Start();
+        await Wait.Until(() => drive.Io.WakeWaits >= 1 && drive.Session.State == DriveState.Waiting, "waiting");
+
+        drive.Session.CallStarted();
+        drive.Session.CallStarted(); // ringing, then answered: one call
+        drive.Session.Press();
+        await Task.Delay(150);
+
+        Assert.Equal(1, drive.Io.WakeWaits);
+        Assert.Empty(drive.Io.Spoken);
+        Assert.False(drive.Io.CarOn);
+
+        drive.Session.CallEnded();
+        drive.Session.CallEnded();
+        await Wait.Until(() => drive.Io.WakeWaits >= 2, "waiting for the wake word again");
+        await Task.Delay(50);
+        Assert.Empty(drive.Io.Spoken); // the button pressed during the call doesn't fire afterwards
+
+        drive.Io.WillHear("after the call", null);
+        drive.Io.SayWakeWord();
+        await drive.BackToWaiting(wakeWaits: 3);
+        Assert.Equal(["after the call"], drive.Queue.Turns.Select(t => t.Text));
+        Assert.DoesNotContain(drive.Queue.Sent, r => r.Type == VoiceRequestTypes.Cancel);
+    }
+
+    [Fact]
+    public async Task CallEnded_WithoutACall_ChangesNothing()
+    {
+        await using var drive = new Drive().Start();
+        drive.Io.WillHear("hello", null);
+        await Wait.Until(() => drive.Io.WakeWaits >= 1, "waiting");
+
+        drive.Session.CallEnded();
+        drive.Io.SayWakeWord();
+        await drive.BackToWaiting();
+
+        Assert.Equal(["hello"], drive.Queue.Turns.Select(t => t.Text));
+        Assert.DoesNotContain(drive.Events, e => e.Text == SpokenLines.PausedForCall);
+    }
+
+    [Fact]
     public async Task ButtonWhileWaiting_StartsAConversation_WithYes()
     {
         await using var drive = new Drive().Start();

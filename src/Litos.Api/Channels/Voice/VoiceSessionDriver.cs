@@ -101,8 +101,14 @@ public sealed class VoiceSessionDriver(
         try
         {
             await foreach (var evt in events.ReadAllAsync(CancellationToken.None))
+            {
+                // The phone only hears "something went wrong on the computer", so the reason has to be here.
+                if (evt is ErrorOccurred error)
+                    logger.LogWarning(error.Exception, "Voice turn {TurnId} in session {SessionId} failed: {Message}",
+                        turn.ReplyTurnId, sessionId, error.Exception.Message);
                 foreach (var reply in composer.OnEvent(evt))
                     await SendComposedAsync(sessionId, turn, reply);
+            }
 
             foreach (var reply in composer.Finish())
                 await SendComposedAsync(sessionId, turn, reply);
