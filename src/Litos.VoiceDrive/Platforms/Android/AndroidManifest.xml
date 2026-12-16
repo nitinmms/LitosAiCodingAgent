@@ -16,8 +16,5 @@
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
-        <!-- The music trial: apps that play a song by name, and their media browsers (as used by Android Auto). -->
-        <intent><action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" /></intent>
-        <intent><action android:name="android.media.browse.MediaBrowserService" /></intent>
     </queries>
 </manifest>

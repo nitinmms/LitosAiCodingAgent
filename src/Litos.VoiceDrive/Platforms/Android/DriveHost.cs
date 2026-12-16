@@ -33,9 +33,6 @@ public sealed class DriveHost
     /// <summary>Files Litos sent (§13.5): the Files screen's list, kept across drives.</summary>
     public PhoneFiles Files { get; } = new();
 
-    /// <summary>The music trial (§13.7). Created in InitAsync.</summary>
-    public MusicControl Music { get; private set; } = null!;
-
     /// <summary>A screen to show once the app is on screen (the file notification asks for "files"); the layout navigates and clears it.</summary>
     public string? PendingPage { get; private set; }
 
@@ -76,7 +73,6 @@ public sealed class DriveHost
         _car.Changed += () => Changed?.Invoke();
         Files.Init(_ctx, Log.Write);
         Files.Changed += () => Changed?.Invoke();
-        Music = new MusicControl(_ctx, Log.Write);
         Pairing = await PairingStore.LoadAsync();
         Loaded = true;
         Log.Write($"--- app started. Android {Build.VERSION.Release}, {Build.Manufacturer} {Build.Model}. Paired: {Pairing is not null}.");
@@ -234,9 +230,6 @@ public sealed class DriveHost
         Changed?.Invoke();
         return latency;
     }
-
-    /// <summary>The wake-word engine, loaded once. The music trial borrows it while no drive is running.</summary>
-    internal async Task<WakeWordDetector> GetDetectorAsync() => _detector ??= await LoadDetectorAsync();
 
     static async Task<WakeWordDetector> LoadDetectorAsync()
     {

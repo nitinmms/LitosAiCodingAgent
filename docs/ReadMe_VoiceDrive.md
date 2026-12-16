@@ -458,38 +458,12 @@ times. Now (`VoiceReplyComposer`, `ToolLines`):
 
 Live check: "Let me check what I remember.", then four progress lines over about 85 s, then the send.
 
-### 13.7 Music trial (built 2026-12-16, not yet tried on the phone)
+### 13.7 Music (dropped 2026-12-16)
 
-Goal: "Hey Jarvis, play Pal Pal Dil Ke Paas" starts the song in the user's own music app, through the car like
-any music, and Litos takes back over when the song ends. No in-app YouTube player (YouTube's terms forbid
-background or audio-only playback in other players, and video while driving is unsafe).
-
-The trial is a phone-only screen, Settings → Trials → Music (trial) (`Components/Pages/Music.razor`,
-`Platforms/Android/MusicControl.cs`), to learn what works before building the real thing:
-
-- **Notification access** (granted once) lets the app see and control other apps' media sessions. Granting it
-  needs `MusicListener`, an empty NotificationListenerService. Sideloaded apps on Android 13+ first need
-  App info → ⋮ → Allow restricted settings.
-- **Three ways to ask the app to play**, which Auto tries in order. Each is checked: did the app reach
-  "playing" within 8 s?
-  1. PlayFromSearch on the app's running media session (no screen opens).
-  2. PlayFromSearch through the app's MediaBrowserService, as Android Auto uses it (no screen opens; some apps
-     only accept callers they know).
-  3. The MEDIA_PLAY_FROM_SEARCH intent. This opens the app, and Android may block it while locked.
-  "Play in 10 s" lets the user lock the phone first.
-- **End of song:** the first track playing after the request is the song. A different title, a stop, or a pause
-  within 3 s of the end means it ended. In "just this song" mode the app is paused (autoplay would otherwise
-  continue), and the phone says "That was …. Anything else?".
-- **Wake word over music:** runs the normal WakeListener with the screen kept on. Each wake pauses the music,
-  speaks, and resumes, logging the score.
-
-Everything is written to the drive log (Share log).
-
-If the trial works, the real build would add:
-- a `play_music` tool on the PC
-- a "media" reply to the phone
-- after a song, listening for a follow-up without the wake word
-- music paused while talking during a drive
+A music trial was built (36924b1) to start a song in the user's music app by name and pause it when the song
+ends. It needed Notification access, and in India Play Protect's extra fraud protection then blocked the APK
+from installing. The user chose to leave music out. It was removed from the app; 36924b1 has the code if
+music is picked up again (likely as a separate app, so the car app never needs Notification access).
 
 ## 14. Not in the MVP
 
