@@ -47,6 +47,10 @@ public sealed record VoiceReply(int V, string Type, string TurnId, int Seq, stri
 
     public static VoiceReply ForFile(VoiceFile file) =>
         new(VoiceProtocol.Version, VoiceReplyTypes.File, "file-" + file.FileId, 0, null, file);
+
+    /// <summary>A <see cref="VoiceReplyTypes.Notice"/>: one spoken line that belongs to no turn.</summary>
+    public static VoiceReply ForNotice(string text) =>
+        new(VoiceProtocol.Version, VoiceReplyTypes.Notice, "notice-" + Guid.NewGuid().ToString("N"), 0, text);
 }
 
 /// <summary>
@@ -74,6 +78,12 @@ public static class VoiceReplyTypes
 
     /// <summary>A file to download and keep; <see cref="VoiceReply.File"/> says where. Not part of any turn.</summary>
     public const string File = "file";
+
+    /// <summary>
+    /// A line for the phone to speak at its next quiet moment, not part of any turn: e.g. a background job finished
+    /// (docs/ReadMe_VoiceDriveConversation.md §6). Its TurnId is <c>notice-{id}</c>; <see cref="VoiceReply.Text"/> is ready to speak.
+    /// </summary>
+    public const string Notice = "notice";
 }
 
 /// <summary>

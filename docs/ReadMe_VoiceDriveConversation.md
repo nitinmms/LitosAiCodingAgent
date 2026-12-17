@@ -144,6 +144,22 @@ The turn should end quickly; the work carries on.
 `hindiFillers`, `stillOnIt`, `hindiStillOnIt`, `EndOfSpeech`, and `VoiceReplyTypes.notice`. Not yet tried in the car.
 The phone's own lines show on the home screen as notices, not as Litos's answers.
 
+### 5.6 Built in the Android app (2026-12-17)
+
+The same behaviour, in `Litos.VoiceDrive.Core` (`DriveSession`, `DriveSettings.FillerAfter`/`StillWorkingEvery`,
+`SpokenLines.Fillers`/`StillOnIt` and the Hindi ones, `SpokenLines.HasDevanagari`, `EndOfSpeech`), with the tests in
+`tests/Litos.VoiceDrive.Core.Tests/ConversationFeelTests.cs` (85 tests pass). Two Android-only parts:
+
+- **Shorter pause.** Android's recogniser decides on its own when speech has ended, so `AndroidVoiceIo` now asks it
+  for partial results and calls `StopListening()` 0.8 s after the last new words when `EndOfSpeech` says the sentence
+  looks finished; the recogniser then returns what it heard. Otherwise its own end-of-speech applies, as before.
+  Setting: "Answer sooner when you've finished".
+- **Hindi voice.** Text in Devanagari (Hindi answers and the Hindi fillers) is spoken with a `hi-IN` voice, falling back
+  to the configured voice if the phone has none. The iPhone app got this in 418f684.
+
+`VoiceReplyTypes.Notice` and `VoiceReply.ForNotice(text)` are in `Litos.VoiceDrive.Contracts`, ready for Litos.Api
+to use. Not yet built for Android on this Mac (no .NET 11 SDK here): build the APK on the PC.
+
 ## 6. Protocol addition (both sides)
 
 One new reply type, PC → phone; everything else is unchanged and `V` stays 1.

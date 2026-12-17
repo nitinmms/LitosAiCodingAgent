@@ -91,8 +91,17 @@ public sealed record DriveSettings
     /// <summary>No ack this long after a successful send: "Your computer at home isn't answering."</summary>
     public TimeSpan AckHard { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>A "still working" tone after this long without anything to say, repeating.</summary>
-    public TimeSpan StillWorkingEvery { get; init; } = TimeSpan.FromSeconds(15);
+    /// <summary>
+    /// Nothing to say this long after sending: the phone says a short filler itself ("One moment."), once per turn.
+    /// Zero turns it off. (docs/ReadMe_VoiceDriveConversation.md §5.1)
+    /// </summary>
+    public TimeSpan FillerAfter { get; init; } = TimeSpan.FromMilliseconds(1200);
+
+    /// <summary>
+    /// Once the PC has the question, no gap longer than this without a sound: a tone, and every second time a short
+    /// spoken line ("Still on it.") instead. Any reply from the PC starts the gap again.
+    /// </summary>
+    public TimeSpan StillWorkingEvery { get; init; } = TimeSpan.FromSeconds(8);
 
     /// <summary>The phone stops waiting this long after sending; the PC keeps working.</summary>
     public TimeSpan GiveUpAfter { get; init; } = TimeSpan.FromMinutes(3);
@@ -130,4 +139,52 @@ public static class SpokenLines
 
     /// <summary>Shown and logged, never spoken: the call has the car's audio.</summary>
     public const string PausedForCall = "Paused for a phone call.";
+
+    /// <summary>Said by the phone itself when the PC has nothing to say yet, taking turns. Hindi ones after a Hindi exchange.</summary>
+    public static readonly string[] Fillers = ["One moment.", "Let me check.", "Sure, give me a second."];
+    public static readonly string[] HindiFillers = ["एक सेकंड।", "अभी देखता हूँ।", "हाँ, एक मिनट।"];
+
+    /// <summary>Said by the phone during a long quiet stretch, taking turns.</summary>
+    public static readonly string[] StillOnIt = ["Still on it.", "Still working on it.", "Bear with me."];
+    public static readonly string[] HindiStillOnIt = ["अभी काम चल रहा है।", "बस थोड़ी देर।", "अभी भी कर रहा हूँ।"];
+
+    /// <summary>Whether the text is (partly) in Devanagari, the script the voice prompt asks Litos to use for Hindi and Hinglish.</summary>
+    public static bool HasDevanagari(string? text) => text is not null && text.Any(c => c is >= '\u0900' and <= '\u097F');
+}
+
+/// <summary>
+/// How long a pause ends the driver's question (docs/ReadMe_VoiceDriveConversation.md §5.2). Voice agents decide from
+/// what was said, not only from silence: a sentence that looks finished ends sooner, one that ends in a word that
+/// means more is coming ("and", "the", "um", "aur") waits the full time.
+/// </summary>
+public static class EndOfSpeech
+{
+    public static readonly TimeSpan Quick = TimeSpan.FromMilliseconds(800);
+    public static readonly TimeSpan Full = TimeSpan.FromMilliseconds(1400);
+
+    static readonly HashSet<string> MoreComing = new(StringComparer.Ordinal)
+    {
+        // English
+        "and", "but", "or", "so", "because", "then", "the", "a", "an", "to", "of", "for", "with", "in", "on", "at",
+        "from", "about", "is", "are", "was", "my", "your", "what", "which", "if", "that", "um", "uh", "er", "hmm",
+        "like", "also", "please", "can", "could", "would", "will", "should", "how", "where", "when", "why", "who",
+        // Hinglish as the recogniser writes it in Latin, and in Devanagari
+        "aur", "ki", "ke", "ka", "ko", "toh", "matlab", "ya", "lekin", "par", "mein", "se", "jo", "kya",
+        "और", "कि", "के", "का", "को", "तो", "मतलब", "या", "लेकिन", "पर", "में", "से", "जो", "क्या",
+    };
+
+    /// <summary>The pause that ends a question whose transcript so far is <paramref name="text"/>.</summary>
+    public static TimeSpan PauseAfter(string? text, bool quickEnabled = true)
+    {
+        if (!quickEnabled || string.IsNullOrWhiteSpace(text)) return Full;
+        var words = text.ToLowerInvariant()
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Select(w => w.Trim().Trim(PunctuationAndDandas()))
+            .Where(w => w.Length > 0)
+            .ToList();
+        if (words.Count < 2) return Full;
+        return MoreComing.Contains(words[^1]) ? Full : Quick;
+    }
+
+    static char[] PunctuationAndDandas() => ['.', ',', '?', '!', ';', ':', '"', '\'', '…', '-', '।', '॥', '(', ')'];
 }

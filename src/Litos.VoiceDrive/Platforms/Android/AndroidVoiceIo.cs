@@ -123,11 +123,18 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
         var started = false;
         SpeechRecognizerError? failure = null;
         var language = _settings().Language;
+        var quickEnd = _settings().QuickEndOfSpeech;
+        var partial = (Text: (string?)null, At: DateTime.MinValue);
+        var partialGate = new object();
         await MainThread.InvokeOnMainThreadAsync(() =>
         {
             _recognizer ??= SpeechRecognizer.CreateSpeechRecognizer(_ctx)!;
             _recognizer.SetRecognitionListener(new Listener(
                 onStarted: () => started = true,
+                onPartial: text =>
+                {
+                    if (!string.IsNullOrWhiteSpace(text)) lock (partialGate) partial = (text, DateTime.UtcNow);
+                },
                 onDone: text => result.TrySetResult(string.IsNullOrWhiteSpace(text) ? null : text),
                 onError: error =>
                 {
@@ -143,7 +150,7 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
             var intent = new Intent(RecognizerIntent.ActionRecognizeSpeech);
             intent.PutExtra(RecognizerIntent.ExtraLanguageModel, RecognizerIntent.LanguageModelFreeForm);
             intent.PutExtra(RecognizerIntent.ExtraLanguage, language);
-            intent.PutExtra(RecognizerIntent.ExtraPartialResults, false);
+            intent.PutExtra(RecognizerIntent.ExtraPartialResults, quickEnd);
             _recognizer.StartListening(intent);
         });
 
@@ -156,16 +163,42 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
             result.TrySetResult(null);
         }, TaskScheduler.Default);
 
+        // docs/ReadMe_VoiceDriveConversation.md §5.2: Android's recogniser decides itself when speech has ended. When the
+        // words so far look like a finished sentence, stop it after a shorter pause; it then returns what it heard.
+        // Otherwise (or if this recogniser sends no partial results) its own end-of-speech applies, as before.
+        using var quickStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (quickEnd)
+        {
+            _ = Task.Run(async () =>
+            {
+                while (!result.Task.IsCompleted)
+                {
+                    await Task.Delay(100, quickStop.Token);
+                    var (heard, at) = Read();
+                    if (heard is null || EndOfSpeech.PauseAfter(heard) != EndOfSpeech.Quick) continue;
+                    if (DateTime.UtcNow - at < EndOfSpeech.Quick) continue;
+                    _log($"Sentence looks finished (\"{heard}\"): ending the listen early.");
+                    MainThread.BeginInvokeOnMainThread(() => _recognizer?.StopListening());
+                    return;
+                }
+            }, quickStop.Token).ContinueWith(_ => { }, TaskScheduler.Default);
+        }
+        (string? Text, DateTime At) Read() { lock (partialGate) return partial; }
+
         using var stop = ct.Register(() =>
         {
             MainThread.BeginInvokeOnMainThread(() => _recognizer?.Cancel());
             result.TrySetCanceled(ct);
         });
         var text = await result.Task;
+        quickStop.Cancel();
+        // StopListening normally brings the final result at once; if a recogniser returns nothing, keep the partial.
+        if (text is null && failure is null && Read().Text is { } lastHeard) text = lastHeard;
         return (text, failure, started);
     }
 
-    sealed class Listener(Action onStarted, Action<string?> onDone, Action<SpeechRecognizerError> onError) : Java.Lang.Object, IRecognitionListener
+    sealed class Listener(Action onStarted, Action<string?> onPartial, Action<string?> onDone, Action<SpeechRecognizerError> onError)
+        : Java.Lang.Object, IRecognitionListener
     {
         public void OnBeginningOfSpeech() => onStarted();
         public void OnResults(Bundle? results) => onDone(results?.GetStringArrayList(SpeechRecognizer.ResultsRecognition)?.FirstOrDefault());
@@ -174,7 +207,8 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
         public void OnRmsChanged(float rmsdB) { }
         public void OnBufferReceived(byte[]? buffer) { }
         public void OnEndOfSpeech() { }
-        public void OnPartialResults(Bundle? partialResults) { }
+        public void OnPartialResults(Bundle? partialResults) =>
+            onPartial(partialResults?.GetStringArrayList(SpeechRecognizer.ResultsRecognition)?.FirstOrDefault());
         public void OnEvent(int eventType, Bundle? @params) { }
     }
 
@@ -184,7 +218,15 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
     {
         if (!await _ttsReady.Task) return;
         var settings = _settings();
-        _tts.SetLanguage(Java.Util.Locale.ForLanguageTag(settings.Language));
+        // Hindi and Hinglish answers come in Devanagari (the voice prompt asks for it), as do the phone's Hindi fillers:
+        // the configured English voice can't read that script, so use a Hindi voice when the phone has one.
+        var language = SpokenLines.HasDevanagari(text) ? "hi-IN" : settings.Language;
+        var set = _tts.SetLanguage(Java.Util.Locale.ForLanguageTag(language));
+        if (language != settings.Language && set is (LanguageAvailableResult.MissingData or LanguageAvailableResult.NotSupported))
+        {
+            _log("No Hindi voice on this phone: using the default voice.");
+            _tts.SetLanguage(Java.Util.Locale.ForLanguageTag(settings.Language));
+        }
         _tts.SetSpeechRate(settings.SpeechRate);
         var id = Guid.NewGuid().ToString("N");
         var spoken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

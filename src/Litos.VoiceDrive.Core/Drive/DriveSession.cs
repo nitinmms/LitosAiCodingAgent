@@ -33,6 +33,9 @@ public sealed class DriveSession
     bool _onCall;
     TaskCompletionSource _callEnded = NewSignal();
     DriveState _state = DriveState.Stopped;
+    /// <summary>The conversation is in Hindi (the last question or answer had Devanagari): the phone's own fillers follow.</summary>
+    bool _hindi;
+    int _lineTurn;
 
     /// <param name="onFile">Called (on the polling thread; must not block) for every <c>file</c> reply: a file Litos
     /// sent to the phone. Files belong to no turn, so they are handed over whenever they arrive.</param>
@@ -326,63 +329,107 @@ public sealed class DriveSession
             var request = VoiceRequest.Turn(_deviceId, SessionId, turnId, text, DateTimeOffset.UtcNow);
             if (!await SendWithRetryAsync(request, turnCts.Token)) return TurnOutcome.Failed;
             var sent = Stopwatch.StartNew();
+            if (SpokenLines.HasDevanagari(text)) lock (_gate) _hindi = true;
 
-            var reply = await ReadAsync(inbox, _settings.AckSoft, turnCts.Token);
-            if (reply is null)
-            {
-                await NoticeAsync(SpokenLines.StillTrying, turnCts.Token);
-                reply = await ReadAsync(inbox, Remaining(_settings.AckHard, sent), turnCts.Token);
-                if (reply is null)
-                {
-                    await NoticeAsync(SpokenLines.NotAnswering, turnCts.Token);
-                    return TurnOutcome.Failed;
-                }
-            }
-            _io.PlayTone(DriveTone.Thinking);
-            SetState(DriveState.Working);
-
+            // docs/ReadMe_VoiceDriveConversation.md §5.1: something audible within about 1.5 s, and no long silences.
+            var acked = false;
+            var warnedNoAck = false;
+            TimeSpan? fillerDue = _settings.FillerAfter > TimeSpan.Zero ? _settings.FillerAfter : null;
+            var lastSound = TimeSpan.Zero; // since `sent`
+            var quietGaps = 0;
             var lastSeq = -1;
+
             while (true)
             {
+                var deadline = fillerDue ?? _settings.GiveUpAfter;
+                deadline = acked
+                    ? Min(deadline, Min(lastSound + _settings.StillWorkingEvery, _settings.GiveUpAfter))
+                    : Min(deadline, warnedNoAck ? _settings.AckHard : _settings.AckSoft);
+                var reply = await ReadAsync(inbox, deadline - sent.Elapsed, turnCts.Token);
+
                 if (reply is not null)
                 {
-                    if (reply.Seq > lastSeq)
+                    if (!acked)
                     {
-                        lastSeq = reply.Seq;
-                        switch (reply.Type)
-                        {
-                            case VoiceReplyTypes.Tool when !string.IsNullOrWhiteSpace(reply.Text):
-                                Raise(DriveEventKind.Tool, reply.Text);
-                                await SpeakAsync(reply.Text, turnCts.Token);
-                                SetState(DriveState.Working);
-                                break;
-                            case VoiceReplyTypes.Say when !string.IsNullOrWhiteSpace(reply.Text):
-                                Raise(DriveEventKind.Litos, reply.Text);
-                                await SpeakAsync(reply.Text, turnCts.Token);
-                                SetState(DriveState.Working);
-                                break;
-                            case VoiceReplyTypes.Error:
-                                await NoticeAsync(reply.Text ?? "Sorry, something went wrong on the computer.", turnCts.Token);
-                                return TurnOutcome.Answered;
-                            case VoiceReplyTypes.Done:
-                                return TurnOutcome.Answered;
-                        }
+                        acked = true;
+                        _io.PlayTone(DriveTone.Thinking);
+                        SetState(DriveState.Working);
                     }
-                    else
+                    lastSound = sent.Elapsed;
+                    if (reply.Seq <= lastSeq)
                     {
                         _log($"Ignored repeated reply {reply.Type} seq {reply.Seq} for {turnId}.");
+                        continue;
                     }
+                    lastSeq = reply.Seq;
+                    switch (reply.Type)
+                    {
+                        case VoiceReplyTypes.Tool when !string.IsNullOrWhiteSpace(reply.Text):
+                            fillerDue = null;
+                            Raise(DriveEventKind.Tool, reply.Text);
+                            await SpeakAsync(reply.Text, turnCts.Token);
+                            SetState(DriveState.Working);
+                            break;
+                        case VoiceReplyTypes.Say when !string.IsNullOrWhiteSpace(reply.Text):
+                            fillerDue = null;
+                            lock (_gate) _hindi = SpokenLines.HasDevanagari(reply.Text);
+                            Raise(DriveEventKind.Litos, reply.Text);
+                            await SpeakAsync(reply.Text, turnCts.Token);
+                            SetState(DriveState.Working);
+                            break;
+                        case VoiceReplyTypes.Error:
+                            await NoticeAsync(reply.Text ?? "Sorry, something went wrong on the computer.", turnCts.Token);
+                            return TurnOutcome.Answered;
+                        case VoiceReplyTypes.Done:
+                            return TurnOutcome.Answered;
+                    }
+                    lastSound = sent.Elapsed;
+                    quietGaps = 0;
+                    continue;
                 }
 
-                var left = Remaining(_settings.GiveUpAfter, sent);
-                if (left <= TimeSpan.Zero)
+                var now = sent.Elapsed;
+                if (fillerDue is { } due && now >= due)
+                {
+                    fillerDue = null;
+                    await NoticeAsync(NextLine(SpokenLines.Fillers, SpokenLines.HindiFillers), turnCts.Token);
+                    SetState(acked ? DriveState.Working : DriveState.Sending);
+                    lastSound = sent.Elapsed;
+                    continue;
+                }
+                if (!acked)
+                {
+                    if (now >= _settings.AckHard)
+                    {
+                        await NoticeAsync(SpokenLines.NotAnswering, turnCts.Token);
+                        return TurnOutcome.Failed;
+                    }
+                    if (!warnedNoAck && now >= _settings.AckSoft)
+                    {
+                        warnedNoAck = true;
+                        await NoticeAsync(SpokenLines.StillTrying, turnCts.Token);
+                    }
+                    continue;
+                }
+                if (now >= _settings.GiveUpAfter)
                 {
                     await NoticeAsync(SpokenLines.TakingAWhile, turnCts.Token);
                     return TurnOutcome.Failed;
                 }
-                reply = await ReadAsync(inbox, left < _settings.StillWorkingEvery ? left : _settings.StillWorkingEvery, turnCts.Token);
-                if (reply is null && Remaining(_settings.GiveUpAfter, sent) > TimeSpan.Zero)
-                    _io.PlayTone(DriveTone.StillWorking);
+                if (now - lastSound >= _settings.StillWorkingEvery)
+                {
+                    quietGaps++;
+                    if (quietGaps % 2 == 0)
+                    {
+                        await NoticeAsync(NextLine(SpokenLines.StillOnIt, SpokenLines.HindiStillOnIt), turnCts.Token);
+                        SetState(DriveState.Working);
+                    }
+                    else
+                    {
+                        _io.PlayTone(DriveTone.StillWorking);
+                    }
+                    lastSound = sent.Elapsed;
+                }
             }
         }
         catch (OperationCanceledException) when (turnCts.IsCancellationRequested && !ct.IsCancellationRequested)
@@ -465,6 +512,16 @@ public sealed class DriveSession
                         if (reply.File is { } file) OfferFile(file);
                         continue;
                     }
+                    if (reply.Type == VoiceReplyTypes.Notice)
+                    {
+                        // A background job finished: said at the next quiet moment, never over an answer.
+                        if (!string.IsNullOrWhiteSpace(reply.Text))
+                        {
+                            _log($"Notice from Litos: {reply.Text}");
+                            Announce(reply.Text);
+                        }
+                        continue;
+                    }
                     if (_inboxes.TryGetValue(reply.TurnId, out var inbox)) inbox.Writer.TryWrite(reply);
                     else _log($"Dropped {reply.Type} for {reply.TurnId}: no longer waiting for that turn.");
                 }
@@ -540,6 +597,18 @@ public sealed class DriveSession
     }
 
     static TimeSpan Remaining(TimeSpan limit, Stopwatch since) => limit - since.Elapsed;
+
+    static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
+
+    /// <summary>The next of the phone's own lines, taking turns; Hindi ones if the conversation is in Hindi.</summary>
+    string NextLine(string[] english, string[] hindi)
+    {
+        lock (_gate)
+        {
+            var lines = _hindi ? hindi : english;
+            return lines[_lineTurn++ % lines.Length];
+        }
+    }
 
     static string NewTurnId() => Guid.NewGuid().ToString("N");
 

@@ -4,7 +4,7 @@ using Litos.VoiceDrive.Core.Drive;
 
 namespace Litos.VoiceDrive.Core.Tests;
 
-public sealed class DriveSessionTests
+public sealed partial class DriveSessionTests
 {
     /// <summary>The §5 timing rules shrunk to milliseconds; the proportions are kept.</summary>
     static readonly DriveSettings Fast = new()
@@ -361,7 +361,11 @@ public sealed class DriveSessionTests
         drive.Io.SayWakeWord();
         await drive.BackToWaiting();
 
-        Assert.Equal([SpokenLines.TakingAWhile], drive.Io.Spoken);
+        // Quiet gaps along the way: a tone, then a spoken "still on it", taking turns (ReadMe_VoiceDriveConversation §5.1).
+        var spoken = drive.Io.Spoken.ToList();
+        Assert.Equal(SpokenLines.TakingAWhile, spoken[^1]);
+        Assert.NotEmpty(spoken[..^1]);
+        Assert.All(spoken[..^1], line => Assert.Contains(line, SpokenLines.StillOnIt));
         Assert.DoesNotContain(drive.Io.Script, s => s.StartsWith("listen Car"));
     }
 

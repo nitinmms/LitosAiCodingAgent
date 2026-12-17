@@ -22,6 +22,9 @@ public sealed record VoiceSettings
     /// <summary>Only listen for the wake word while a Bluetooth hands-free device (the car) is connected.</summary>
     public bool OnlyInCar { get; init; } = true;
 
+    /// <summary>End the question after a shorter pause when the sentence sounds finished (0.8 s instead of the recogniser's own wait).</summary>
+    public bool QuickEndOfSpeech { get; init; } = true;
+
     public DriveSettings ToDriveSettings() => new() { FollowUpWindow = TimeSpan.FromSeconds(FollowUpSeconds) };
 
     const string Key = "voice-settings";
