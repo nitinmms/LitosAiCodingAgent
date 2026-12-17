@@ -132,7 +132,8 @@ final class SpeechListener: @unchecked Sendable {
     private let lock = NSLock()
 
     /// Listens once. Returns `.nothing` if nobody started speaking within `startTimeout`.
-    func listen(mic: MicEngine, language: String, onDevice: Bool, quickEnd: Bool, startTimeout: Duration) async throws -> Outcome {
+    func listen(mic: MicEngine, language: String, onDevice: Bool, quickEnd: Bool, hints: [String] = [],
+                startTimeout: Duration) async throws -> Outcome {
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)), recognizer.isAvailable else {
             return .failed(OrtError(message: "Speech recognition for \(language) isn't available right now."), spoke: false)
         }
@@ -141,6 +142,8 @@ final class SpeechListener: @unchecked Sendable {
         request.taskHint = .dictation
         if onDevice && recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
         request.addsPunctuation = false
+        // Names from the conversation so far, e.g. "NIFT Raebareli" (iOS takes up to 100).
+        if !hints.isEmpty { request.contextualStrings = Array(hints.prefix(100)) }
 
         let finished = Signal()
         var outcome: Outcome = .nothing

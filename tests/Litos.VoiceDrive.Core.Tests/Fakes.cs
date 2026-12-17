@@ -112,8 +112,17 @@ sealed class FakeVoiceIo : IVoiceIo
         _script.Enqueue("wake");
     }
 
+    IReadOnlyList<string> _hints = [];
+    readonly ConcurrentQueue<IReadOnlyList<string>> _hintsPerListen = new();
+
+    /// <summary>The hints in force at each listen, in order.</summary>
+    public IReadOnlyList<IReadOnlyList<string>> HintsPerListen => _hintsPerListen.ToArray();
+
+    public void UseSpeechHints(IReadOnlyList<string> hints) => _hints = hints;
+
     public async Task<string?> ListenAsync(ListenFrom from, TimeSpan startTimeout, CancellationToken ct)
     {
+        _hintsPerListen.Enqueue(_hints);
         if (_utterances.TryDequeue(out var heard))
         {
             if (heard == Broken)

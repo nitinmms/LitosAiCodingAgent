@@ -38,6 +38,8 @@ public sealed class DriveSession
     int _lineTurn;
     /// <summary>The driver has been told speech recognition isn't working; until a listen works again, a tone will do.</summary>
     bool _speechBrokenSaid;
+    /// <summary>Names from Litos's answers, for the recogniser.</summary>
+    readonly SpeechHints _hints = new();
 
     /// <param name="onFile">Called (on the polling thread; must not block) for every <c>file</c> reply: a file Litos
     /// sent to the phone. Files belong to no turn, so they are handed over whenever they arrive.</param>
@@ -348,6 +350,7 @@ public sealed class DriveSession
     /// <summary><see cref="IVoiceIo.ListenAsync"/>, remembering whether speech recognition works, so a breakdown is announced once.</summary>
     async Task<string?> ListenAsync(ListenFrom from, TimeSpan startTimeout, CancellationToken ct)
     {
+        _io.UseSpeechHints(_hints.Current);
         try
         {
             var heard = await _io.ListenAsync(from, startTimeout, ct);
@@ -452,12 +455,14 @@ public sealed class DriveSession
                     {
                         case VoiceReplyTypes.Tool when !string.IsNullOrWhiteSpace(reply.Text):
                             fillerDue = null;
+                            _hints.Add(reply.Text);
                             Raise(DriveEventKind.Tool, reply.Text);
                             await SpeakAsync(reply.Text, turnCts.Token);
                             SetState(DriveState.Working);
                             break;
                         case VoiceReplyTypes.Say when !string.IsNullOrWhiteSpace(reply.Text):
                             fillerDue = null;
+                            _hints.Add(reply.Text);
                             Raise(DriveEventKind.Litos, reply.Text);
                             await SpeakAsync(reply.Text, turnCts.Token);
                             SetState(DriveState.Working);

@@ -93,7 +93,13 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
         }
     }
 
-    // ---------- barge-in ----------
+    // ---------- speech hints ----------
+
+    IReadOnlyList<string> _speechHints = [];
+
+    public void UseSpeechHints(IReadOnlyList<string> hints) => Volatile.Write(ref _speechHints, hints);
+
+        // ---------- barge-in ----------
 
     const float BargeInMargin = 0.15f;
 
@@ -186,6 +192,11 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
             intent.PutExtra(RecognizerIntent.ExtraLanguageModel, RecognizerIntent.LanguageModelFreeForm);
             intent.PutExtra(RecognizerIntent.ExtraLanguage, language);
             intent.PutExtra(RecognizerIntent.ExtraPartialResults, quickEnd);
+            // Names from the conversation so far, e.g. "NIFT Raebareli" (Android 13+; recognisers that don't take
+            // biasing strings ignore them).
+            var hints = Volatile.Read(ref _speechHints);
+            if (hints.Count > 0 && OperatingSystem.IsAndroidVersionAtLeast(33))
+                intent.PutStringArrayListExtra("android.speech.extra.BIASING_STRINGS", hints.Take(50).ToList());
             _recognizer.StartListening(intent);
         });
 

@@ -225,6 +225,12 @@ keeps moving it aside while testing on the Simulator.
    "Accha aaj" were sent mid-thought, even with the old 1.4 s). On Android this applies only where the app ends the
    listen early; Android's own end-of-speech can't be lengthened.
 
+**Name hints (both apps, added the same evening).** "NIFT Raebareli" was heard as "nifty dry Bareilly" and "NIFT Drive
+Bareilly" in follow-ups. `SpeechHints` now collects names from Litos's answers (runs of capitalised words, acronyms,
+capitalised words inside a sentence; titles and initials stay with the name, a comma ends it, a capitalised word that
+only starts a sentence doesn't count) and keeps the 50 most recent. Before each listen they go to the recogniser:
+`contextualStrings` on iOS, biasing strings on Android 13+ (recognisers that don't support them ignore them).
+
 **Seen on the PC side (§4):** long jobs still hit the phone's 3-minute limit, with later questions pushed into the job;
 answers slowed to 25–33 s after a job ran in the 16:00 session (3–6 s in a fresh one); long poems and numbered lists
 were read out, and "1." was split off as a sentence; three start-of-drive pings were acked 30 s or more late.

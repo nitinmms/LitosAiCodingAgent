@@ -27,6 +27,14 @@ protocol VoiceIo: AnyObject {
     /// talking or working, and returns when the driver says it. Never returns (until cancelled) where that is off or
     /// impossible. Takes the microphone only while it runs.
     func waitForBargeIn() async throws
+
+    /// Names the next listens should expect (recent names from Litos's answers), most recent first. iOS passes them to
+    /// the recogniser as contextual strings, so "NIFT Raebareli" isn't heard as "nifty dry Bareilly".
+    func useSpeechHints(_ hints: [String])
+}
+
+extension VoiceIo {
+    func useSpeechHints(_ hints: [String]) {}
 }
 
 enum ListenFrom: String {
@@ -208,6 +216,90 @@ enum Hinglish {
         guard !tokens.isEmpty else { return false }
         let hits = tokens.filter { words.contains($0) }.count
         return hits >= 2 || (hits == 1 && tokens.count <= 3)
+    }
+}
+
+/// Names from Litos's answers, kept as hints for the speech recogniser (2026-12-17: "NIFT Raebareli" was heard as
+/// "nifty dry Bareilly" and "NIFT Drive Bareilly" in the follow-up questions). A name is a run of capitalised words, an
+/// acronym, or a capitalised word inside a sentence; a capitalised word that only starts a sentence is just grammar.
+final class SpeechHints: @unchecked Sendable {
+    static let limit = 50
+    private let lock = NSLock()
+    private var hints: [String] = []
+
+    /// Most recent first.
+    var current: [String] { lock.withLock { hints } }
+
+    func add(from text: String) {
+        let found = Self.names(in: text)
+        guard !found.isEmpty else { return }
+        lock.withLock {
+            for name in found.reversed() {
+                hints.removeAll { $0.caseInsensitiveCompare(name) == .orderedSame }
+                hints.insert(name, at: 0)
+            }
+            if hints.count > Self.limit { hints.removeLast(hints.count - Self.limit) }
+        }
+    }
+
+    private static let titles: Set<String> = ["dr", "prof", "mr", "mrs", "ms", "st", "sr", "jr", "mt", "smt", "shri"]
+    private static let notNames: Set<String> = [
+        "i", "i'm", "i'll", "i've", "i'd", "the", "a", "an", "it", "it's", "its", "yes", "no", "okay", "ok", "that",
+        "that's", "this", "there", "there's", "these", "those", "what", "what's", "want", "here", "here's", "and", "but",
+        "so", "if", "some", "sure", "got", "let", "let's", "tell", "just", "also", "then", "when", "where", "why", "how",
+        "who", "which", "anything", "you", "your", "you're", "we", "they", "he", "she", "hi", "hello", "sorry", "my",
+        "our", "their", "his", "her", "for", "in", "on", "at", "to", "of", "with", "from", "by", "as", "or", "not", "all",
+    ]
+
+    static func names(in text: String) -> [String] {
+        var found: [String] = []
+        var run: [String] = []
+        var runAtSentenceStart = false
+        var atSentenceStart = true
+
+        func flush() {
+            defer { run = [] }
+            var words = run
+            while let first = words.first, notNames.contains(first.lowercased()) { words.removeFirst() }
+            guard !words.isEmpty else { return }
+            let acronym = words.count == 1 && words[0].count >= 2 && words[0] == words[0].uppercased()
+            if runAtSentenceStart && run.count == 1 && !acronym { return }
+            found.append(words.joined(separator: " "))
+            if words.count > 1 { found += words.filter { $0.count >= 4 } }
+        }
+
+        for raw in text.split(whereSeparator: { $0.isWhitespace }) {
+            let bare = raw.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”‘’()[]{}«»"))
+            let endsSentence = bare.last.map { ".!?…".contains($0) } ?? false
+            let endsClause = bare.last.map { ",;:".contains($0) } ?? false
+            var token = bare.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.symbols))
+            for suffix in ["'s", "’s"] where token.hasSuffix(suffix) { token = String(token.dropLast(2)) }
+            let lower = token.lowercased()
+            let initial = token.count == 1 && token.first!.isUppercase
+            let isTitle = titles.contains(lower)
+            let capitalised = token.count >= 2 && token.first!.isUppercase && !isTitle
+                && !token.contains(where: { $0.isNumber })
+
+            if capitalised {
+                if run.isEmpty { runAtSentenceStart = atSentenceStart }
+                run.append(token)
+            } else if initial && !run.isEmpty {
+                run.append(token) // "Jonalee D. Bajpai"
+            } else {
+                flush()
+            }
+            if endsSentence && !isTitle && !initial {
+                flush()
+                atSentenceStart = true
+            } else if endsClause {
+                flush() // "Raebareli, Uttar Pradesh" is two names
+                atSentenceStart = false
+            } else if !token.isEmpty {
+                atSentenceStart = false
+            }
+        }
+        flush()
+        return found
     }
 }
 

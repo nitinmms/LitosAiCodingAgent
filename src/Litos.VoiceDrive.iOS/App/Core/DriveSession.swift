@@ -36,6 +36,8 @@ final class DriveSession: @unchecked Sendable {
     private var lineTurn = 0
     /// The driver has been told speech recognition isn't working; until a listen works again, a tone will do.
     private var speechBrokenSaid = false
+    /// Names from Litos's answers, for the recogniser.
+    private let hints = SpeechHints()
 
     /// A new session per drive (§6): the PC keeps one transcript per session.
     let sessionId: String
@@ -307,6 +309,7 @@ final class DriveSession: @unchecked Sendable {
 
     /// `io.listen`, remembering whether speech recognition works, so a breakdown is announced once per breakdown.
     private func listen(from: ListenFrom, startTimeout: Duration) async throws -> String? {
+        io.useSpeechHints(hints.current)
         do {
             let heard = try await io.listen(from: from, startTimeout: startTimeout)
             lock.withLock { speechBrokenSaid = false }
@@ -436,11 +439,13 @@ final class DriveSession: @unchecked Sendable {
                 switch current.type {
                 case VoiceReplyTypes.tool where !isBlank(current.text):
                     fillerDue = nil
+                    hints.add(from: current.text!)
                     raise(.tool, current.text)
                     try await speak(current.text!)
                     setState(.working)
                 case VoiceReplyTypes.say where !isBlank(current.text):
                     fillerDue = nil
+                    hints.add(from: current.text!)
                     raise(.litos, current.text)
                     try await speak(current.text!)
                     setState(.working)

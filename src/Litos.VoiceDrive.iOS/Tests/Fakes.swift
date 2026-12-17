@@ -113,6 +113,7 @@ final class FakeVoiceIo: VoiceIo, @unchecked Sendable {
     }
 
     func listen(from: ListenFrom, startTimeout: Duration) async throws -> String? {
+        lock.withLock { _hintsPerListen.append(_hints) }
         let next: String?? = lock.withLock { utterances.isEmpty ? .none : .some(utterances.removeFirst()) }
         if case let .some(heard) = next {
             if heard == Self.broken {
@@ -143,6 +144,13 @@ final class FakeVoiceIo: VoiceIo, @unchecked Sendable {
             throw error
         }
     }
+
+    private var _hintsPerListen: [[String]] = []
+    private var _hints: [String] = []
+    /// The hints in force at each listen, in order.
+    var hintsPerListen: [[String]] { lock.withLock { _hintsPerListen } }
+
+    func useSpeechHints(_ hints: [String]) { lock.withLock { _hints = hints } }
 
     func useCarAudio() async throws {
         lock.withLock {

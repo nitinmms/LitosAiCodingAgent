@@ -37,6 +37,12 @@ public interface IVoiceIo
     /// or impossible, which is the default. Takes the microphone only while it runs.
     /// </summary>
     Task WaitForBargeInAsync(CancellationToken ct) => Task.Delay(Timeout.Infinite, ct);
+
+    /// <summary>
+    /// Names the next listens should expect (recent names from Litos's answers), most recent first, for recognisers that
+    /// take hints, so "NIFT Raebareli" isn't heard as "nifty dry Bareilly". Ignored by default.
+    /// </summary>
+    void UseSpeechHints(IReadOnlyList<string> hints) { }
 }
 
 public enum ListenFrom
@@ -176,6 +182,117 @@ public static class SpokenLines
 
     /// <summary>Whether the text is (partly) in Devanagari, the script the voice prompt asks Litos to use for Hindi and Hinglish.</summary>
     public static bool HasDevanagari(string? text) => text is not null && text.Any(c => c is >= '\u0900' and <= '\u097F');
+}
+
+/// <summary>
+/// Names from Litos's answers, kept as hints for the speech recogniser (2026-12-17: "NIFT Raebareli" was heard as
+/// "nifty dry Bareilly" in the follow-up questions). A name is a run of capitalised words, an acronym, or a capitalised
+/// word inside a sentence; a capitalised word that only starts a sentence is just grammar. Mirrors the iPhone app.
+/// </summary>
+public sealed class SpeechHints
+{
+    public const int Limit = 50;
+    readonly object _gate = new();
+    readonly List<string> _hints = [];
+
+    /// <summary>Most recent first.</summary>
+    public IReadOnlyList<string> Current { get { lock (_gate) return _hints.ToArray(); } }
+
+    public void Add(string? text)
+    {
+        var found = Names(text);
+        if (found.Count == 0) return;
+        lock (_gate)
+        {
+            for (var i = found.Count - 1; i >= 0; i--)
+            {
+                _hints.RemoveAll(h => string.Equals(h, found[i], StringComparison.OrdinalIgnoreCase));
+                _hints.Insert(0, found[i]);
+            }
+            if (_hints.Count > Limit) _hints.RemoveRange(Limit, _hints.Count - Limit);
+        }
+    }
+
+    static readonly HashSet<string> Titles = new(StringComparer.Ordinal) { "dr", "prof", "mr", "mrs", "ms", "st", "sr", "jr", "mt", "smt", "shri" };
+
+    static readonly HashSet<string> NotNames = new(StringComparer.Ordinal)
+    {
+        "i", "i'm", "i'll", "i've", "i'd", "the", "a", "an", "it", "it's", "its", "yes", "no", "okay", "ok", "that",
+        "that's", "this", "there", "there's", "these", "those", "what", "what's", "want", "here", "here's", "and", "but",
+        "so", "if", "some", "sure", "got", "let", "let's", "tell", "just", "also", "then", "when", "where", "why", "how",
+        "who", "which", "anything", "you", "your", "you're", "we", "they", "he", "she", "hi", "hello", "sorry", "my",
+        "our", "their", "his", "her", "for", "in", "on", "at", "to", "of", "with", "from", "by", "as", "or", "not", "all",
+    };
+
+    const string Quotes = "\"'“”‘’()[]{}«»";
+
+    public static IReadOnlyList<string> Names(string? text)
+    {
+        var found = new List<string>();
+        if (string.IsNullOrWhiteSpace(text)) return found;
+        var run = new List<string>();
+        var runAtSentenceStart = false;
+        var atSentenceStart = true;
+
+        void Flush()
+        {
+            var words = run.SkipWhile(w => NotNames.Contains(w.ToLowerInvariant())).ToList();
+            var whole = run.Count;
+            run = [];
+            if (words.Count == 0) return;
+            var acronym = words.Count == 1 && words[0].Length >= 2 && words[0] == words[0].ToUpperInvariant();
+            if (runAtSentenceStart && whole == 1 && !acronym) return;
+            found.Add(string.Join(' ', words));
+            if (words.Count > 1) found.AddRange(words.Where(w => w.Length >= 4));
+        }
+
+        foreach (var raw in text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var bare = raw.Trim(Quotes.ToCharArray());
+            var last = bare.Length > 0 ? bare[^1] : ' ';
+            var endsSentence = last is '.' or '!' or '?' or '…';
+            var endsClause = last is ',' or ';' or ':';
+            var token = new string(bare.SkipWhile(c => !char.IsLetterOrDigit(c)).ToArray());
+            token = new string(token.Reverse().SkipWhile(c => !char.IsLetterOrDigit(c)).Reverse().ToArray());
+            foreach (var suffix in new[] { "'s", "’s" })
+                if (token.EndsWith(suffix, StringComparison.Ordinal)) token = token[..^2];
+            var lower = token.ToLowerInvariant();
+            var initial = token.Length == 1 && char.IsUpper(token[0]);
+            var isTitle = Titles.Contains(lower);
+            var capitalised = token.Length >= 2 && char.IsUpper(token[0]) && !isTitle && !token.Any(char.IsDigit);
+
+            if (capitalised)
+            {
+                if (run.Count == 0) runAtSentenceStart = atSentenceStart;
+                run.Add(token);
+            }
+            else if (initial && run.Count > 0)
+            {
+                run.Add(token); // "Jonalee D. Bajpai"
+            }
+            else
+            {
+                Flush();
+            }
+
+            if (endsSentence && !isTitle && !initial)
+            {
+                Flush();
+                atSentenceStart = true;
+            }
+            else if (endsClause)
+            {
+                Flush(); // "Raebareli, Uttar Pradesh" is two names
+                atSentenceStart = false;
+            }
+            else if (token.Length > 0)
+            {
+                atSentenceStart = false;
+            }
+        }
+        Flush();
+        return found;
+    }
 }
 
 /// <summary>

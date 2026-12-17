@@ -18,6 +18,7 @@ final class IOSVoiceIo: VoiceIo, @unchecked Sendable {
     /// The iPhone's on-device recogniser failed to start in this drive (an incomplete or broken language asset),
     /// so later listens go straight to Apple's servers instead of failing once each time.
     private var onDeviceBroken = false
+    private var speechHints: [String] = []
 
     init(mic: MicEngine, detector: WakeWordDetector, car: CarWatcher, settings: @escaping () -> VoiceSettings,
          log: @escaping (String) -> Void) {
@@ -55,12 +56,15 @@ final class IOSVoiceIo: VoiceIo, @unchecked Sendable {
 
     // ---------- listening for the question ----------
 
+    func useSpeechHints(_ hints: [String]) { lock.withLock { speechHints = hints } }
+
     /// One listen for a question. If recognition fails before any speech it is tried once more, quietly, rather than
     /// making the user start again (Android saw a "Client" error 4 s after the wake word in the 2026-12-16 car test).
     func listen(from: ListenFrom, startTimeout: Duration) async throws -> String? {
         let current = settings()
+        let hints = lock.withLock { speechHints }
         func onDevice() -> Bool { current.onDeviceSpeech && !lock.withLock { onDeviceBroken } }
-        var outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), quickEnd: current.quickEndOfSpeech, startTimeout: startTimeout)
+        var outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), quickEnd: current.quickEndOfSpeech, hints: hints, startTimeout: startTimeout)
         if case let .failed(error, spoke) = outcome {
             log("Speech recognition error: \(describe(error))")
             if !spoke {
@@ -73,7 +77,7 @@ final class IOSVoiceIo: VoiceIo, @unchecked Sendable {
                 }
                 log("Listening again.")
                 try await Task.sleep(for: .milliseconds(300))
-                outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), quickEnd: current.quickEndOfSpeech, startTimeout: startTimeout)
+                outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), quickEnd: current.quickEndOfSpeech, hints: hints, startTimeout: startTimeout)
                 if case let .failed(again, spokeAgain) = outcome {
                     log("Speech recognition error again: \(describe(again))")
                     // Twice before any speech: recognition can't start, which the driver should hear about.
