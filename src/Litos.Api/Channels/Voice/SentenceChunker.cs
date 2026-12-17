@@ -63,7 +63,8 @@ public sealed class SentenceChunker(Func<DateTimeOffset> clock, int minLength = 
         for (var i = 0; i < text.Length; i++)
         {
             var isBoundary = text[i] is '\n' or '\u0964' or '\u0965' // । ॥
-                || (text[i] is '.' or '?' or '!' && i + 1 < text.Length && char.IsWhiteSpace(text[i + 1]));
+                || (text[i] is '.' or '?' or '!' && i + 1 < text.Length && char.IsWhiteSpace(text[i + 1])
+                    && !IsListNumber(text, i));
             if (!isBoundary)
                 continue;
 
@@ -83,6 +84,23 @@ public sealed class SentenceChunker(Func<DateTimeOffset> clock, int minLength = 
         }
 
         return sentences;
+    }
+
+    /// <summary>
+    /// True when the full stop at <paramref name="dot"/> closes a list number at the start of a line ("1. Slow down"),
+    /// which used to be cut off onto the end of the sentence before it ("Here are three tips: 1.").
+    /// </summary>
+    private static bool IsListNumber(string text, int dot)
+    {
+        var start = dot;
+        while (start > 0 && char.IsAsciiDigit(text[start - 1]))
+            start--;
+        if (start == dot)
+            return false;
+        var lineStart = start;
+        while (lineStart > 0 && text[lineStart - 1] is ' ' or '\t')
+            lineStart--;
+        return lineStart == 0 || text[lineStart - 1] == '\n';
     }
 
     private List<string> Emit(int length)

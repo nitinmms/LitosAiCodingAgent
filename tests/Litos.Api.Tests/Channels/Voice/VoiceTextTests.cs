@@ -97,6 +97,24 @@ public class SentenceChunkerTests
     }
 
     [Fact]
+    public void Append_NumberedList_TheNumberStaysWithItsItem()
+    {
+        var chunker = Create();
+
+        var sentences = chunker.Append("Here are three tips for driving in heavy rain: slow down\n1. Keep your distance from the car ahead.\n2. Use");
+
+        Assert.Equal(["Here are three tips for driving in heavy rain: slow down", "1. Keep your distance from the car ahead."], sentences);
+    }
+
+    [Fact]
+    public void Append_NumberEndingASentence_StillEndsIt()
+    {
+        var chunker = Create();
+
+        Assert.Equal(["The answer you are after is 42."], chunker.Append("The answer you are after is 42. Next"));
+    }
+
+    [Fact]
     public void Flush_StartsANewMessage_WhoseFirstSentenceMayBeShortAgain()
     {
         var chunker = Create();

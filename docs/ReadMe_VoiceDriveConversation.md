@@ -123,6 +123,11 @@ Covered by `dotnet test tests/Litos.Api.Tests` (`VoiceJobsTests.cs` is new). Not
   put everything into the instructions. When a job ends, a `notice` goes to the voice session: the job's
   `For the driver:` line, else "{Title} is ready." / "I couldn't finish {title}."; a job the driver stopped sends none.
   The job tools have no spoken tool line (they return at once). No progress notices (§4.3.5 left out).
+- **After §5.7's PC findings** (that 16:00 session ran on the container from before these changes): a list number
+  at the start of a line ("1.") is no longer a sentence end, so it isn't tacked onto the sentence before; the prompt
+  limits poems, stories and lists to about four lines or three items. Long jobs and slow answers after a job should be
+  gone with background jobs; to be checked in the next drive. The late pings at the start of a drive are not explained
+  yet: the logs of that container are gone (it was recreated), so the next drive's log is needed.
 
 ## 5. Phone side (Claude, iPhone app first, then Android)
 
