@@ -19,7 +19,7 @@ public class MainActivity : MauiAppCompatActivity
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
-        var wanted = new List<string> { Manifest.Permission.RecordAudio, Manifest.Permission.BluetoothConnect };
+        var wanted = new List<string> { Manifest.Permission.RecordAudio, Manifest.Permission.BluetoothConnect, Manifest.Permission.ReadPhoneState };
         if (OperatingSystem.IsAndroidVersionAtLeast(33)) wanted.Add(Manifest.Permission.PostNotifications);
         var missing = wanted.Where(p => CheckSelfPermission(p) != Permission.Granted).ToArray();
         if (missing.Length > 0) RequestPermissions(missing, 1);

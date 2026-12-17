@@ -251,6 +251,7 @@ public sealed class DriveSession
         {
             SetState(DriveState.Listening);
             text = await _io.ListenAsync(ListenFrom.PhoneAfterWakeWord, _settings.AfterWakeWordStart, ct);
+            if (text is not null) text = WakePhrase.Strip(text); // "hey Jarvis hey Jarvis": still waiting for the question
         }
 
         await _io.UseCarAudioAsync(ct);
@@ -265,7 +266,7 @@ public sealed class DriveSession
             {
                 await SpeakAsync(SpokenLines.Yes, ct);
                 SetState(DriveState.Listening);
-                text = await _io.ListenAsync(ListenFrom.Car, _settings.ListenStart, ct);
+                text = await ListenInCarAsync(_settings.ListenStart, ct);
             }
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -283,13 +284,32 @@ public sealed class DriveSession
                 else break;
 
                 SetState(DriveState.Listening);
-                text = await _io.ListenAsync(ListenFrom.Car, window, ct);
+                text = await ListenInCarAsync(window, ct);
                 if (string.IsNullOrWhiteSpace(text)) break;
             }
         }
         finally
         {
             _io.ReleaseCarAudio();
+        }
+    }
+
+    /// <summary>
+    /// Listens on the car for a question. Hearing only the wake word ("hey Jarvis" while already listening) gets a
+    /// "Yes?" from the phone and one more listen, instead of going to Litos as the question.
+    /// </summary>
+    async Task<string?> ListenInCarAsync(TimeSpan window, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var heard = await _io.ListenAsync(ListenFrom.Car, window, ct);
+            if (string.IsNullOrWhiteSpace(heard)) return null;
+            var question = WakePhrase.Strip(heard);
+            if (question.Length > 0) return question;
+            if (attempt > 0) return null;
+            await SpeakAsync(SpokenLines.Yes, ct);
+            SetState(DriveState.Listening);
+            window = _settings.ListenStart;
         }
     }
 

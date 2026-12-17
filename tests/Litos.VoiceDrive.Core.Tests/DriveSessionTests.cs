@@ -109,6 +109,75 @@ public sealed class DriveSessionTests
     }
 
     [Fact]
+    public async Task WakeWordSaidAgainAsAFollowUp_GetsYes_AndIsNotSentToLitos()
+    {
+        // 2026-12-16: the app was already listening and heard just "hey Jarvis"; Litos took 15 s to say "I'm here".
+        await using var drive = new Drive().Start();
+        drive.Queue.Respond = Answer((VoiceReplyTypes.Say, "Sure."), (VoiceReplyTypes.Done, null));
+        drive.Io.WillHear("first question", "hey Jarvis", "give me some tips on running the 400 m", null);
+
+        drive.Io.SayWakeWord();
+        await drive.BackToWaiting();
+
+        Assert.Equal(["first question", "give me some tips on running the 400 m"], drive.Queue.Turns.Select(t => t.Text));
+        var script = drive.Io.Script.ToList();
+        Assert.True(script.IndexOf("listen Car: hey Jarvis") < script.IndexOf("say: Yes?"));
+        Assert.True(script.IndexOf("say: Yes?") < script.IndexOf("listen Car: give me some tips on running the 400 m"));
+    }
+
+    [Fact]
+    public async Task WakeWordTwiceInARow_StopsAfterTheSecondYes()
+    {
+        await using var drive = new Drive().Start();
+        drive.Queue.Respond = Answer((VoiceReplyTypes.Say, "Sure."), (VoiceReplyTypes.Done, null));
+        drive.Io.WillHear("first question", "hey Jarvis", "Hey Jarvis.");
+
+        drive.Io.SayWakeWord();
+        await drive.BackToWaiting();
+
+        Assert.Equal(["first question"], drive.Queue.Turns.Select(t => t.Text));
+        Assert.Equal(["Sure.", SpokenLines.Yes], drive.Io.Spoken);
+    }
+
+    [Fact]
+    public async Task WakePhraseRepeatedWithTheQuestion_IsLeftOut()
+    {
+        await using var drive = new Drive().Start();
+        drive.Io.WillHear("hey Jarvis what time is it", null);
+
+        drive.Io.SayWakeWord();
+        await drive.BackToWaiting();
+
+        Assert.Equal(["what time is it"], drive.Queue.Turns.Select(t => t.Text));
+    }
+
+    [Fact]
+    public async Task OnlyTheWakePhraseAfterTheWakeWord_AsksYes()
+    {
+        await using var drive = new Drive().Start();
+        drive.Io.WillHear("hey Jarvis", "what time is it", null);
+
+        drive.Io.SayWakeWord();
+        await drive.BackToWaiting();
+
+        Assert.Equal(["what time is it"], drive.Queue.Turns.Select(t => t.Text));
+        Assert.Contains("say: Yes?", drive.Io.Script);
+    }
+
+    [Theory]
+    [InlineData("hey Jarvis", "")]
+    [InlineData("Hey Jarvis.", "")]
+    [InlineData("hey jarvis, what's the weather", "what's the weather")]
+    [InlineData("OK Jarvis play the news", "play the news")]
+    [InlineData("a Jarvis kya haal hai", "kya haal hai")]
+    [InlineData("hey javis", "")]
+    [InlineData("Jarvis", "")]
+    [InlineData("what does Jarvis mean in Iron Man", "what does Jarvis mean in Iron Man")] // only at the start
+    [InlineData("hey can you help me", "hey can you help me")]
+    [InlineData("Jarvisburg in North Carolina", "Jarvisburg in North Carolina")]
+    public void WakePhrase_IsDroppedOnlyFromTheStart(string heard, string question) => Assert.Equal(question, WakePhrase.Strip(heard));
+
+    [Fact]
     public async Task NothingSaidAfterYes_SaysDidNotCatch_AndSendsNothing()
     {
         await using var drive = new Drive().Start();

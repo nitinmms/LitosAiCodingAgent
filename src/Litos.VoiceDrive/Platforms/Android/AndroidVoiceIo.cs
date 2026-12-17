@@ -95,10 +95,33 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
 
     // ---------- listening for the question ----------
 
+    /// <summary>
+    /// One listen for a question. If Android's recogniser fails before any speech (the 2026-12-16 car test had a
+    /// "Client" error four seconds after the wake word), it is tried once more on a fresh recogniser, quietly,
+    /// rather than making the user start again. After speech has begun a retry would miss the words, so it isn't.
+    /// </summary>
     public async Task<string?> ListenAsync(ListenFrom from, TimeSpan startTimeout, CancellationToken ct)
+    {
+        var (text, error, spoke) = await ListenOnceAsync(startTimeout, ct);
+        if (error is { } failed && !spoke && Retriable(failed))
+        {
+            _log($"Speech recognizer error {failed} before any speech: listening again.");
+            await Task.Delay(300, ct);
+            (text, error, _) = await ListenOnceAsync(startTimeout, ct);
+            if (error is { } again) _log($"Speech recognizer error again: {again}.");
+        }
+        _log(text is null ? $"Heard nothing ({from})." : $"Heard ({from}): \"{text}\"");
+        return text;
+    }
+
+    static bool Retriable(SpeechRecognizerError error) => error is SpeechRecognizerError.Client or SpeechRecognizerError.RecognizerBusy
+        or SpeechRecognizerError.Server or SpeechRecognizerError.Network or SpeechRecognizerError.NetworkTimeout;
+
+    async Task<(string? Text, SpeechRecognizerError? Error, bool Spoke)> ListenOnceAsync(TimeSpan startTimeout, CancellationToken ct)
     {
         var result = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = false;
+        SpeechRecognizerError? failure = null;
         var language = _settings().Language;
         await MainThread.InvokeOnMainThreadAsync(() =>
         {
@@ -110,6 +133,7 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
                 {
                     if (error is not (SpeechRecognizerError.NoMatch or SpeechRecognizerError.SpeechTimeout))
                     {
+                        failure = error;
                         _log($"Speech recognizer error: {error}");
                         _recognizer?.Destroy();
                         _recognizer = null;
@@ -138,8 +162,7 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
             result.TrySetCanceled(ct);
         });
         var text = await result.Task;
-        _log(text is null ? $"Heard nothing ({from})." : $"Heard ({from}): \"{text}\"");
-        return text;
+        return (text, failure, started);
     }
 
     sealed class Listener(Action onStarted, Action<string?> onDone, Action<SpeechRecognizerError> onError) : Java.Lang.Object, IRecognitionListener

@@ -458,6 +458,27 @@ times. Now (`VoiceReplyComposer`, `ToolLines`):
 
 Live check: "Let me check what I remember.", then four progress lines over about 85 s, then the send.
 
+### 13.6b Third car test (2026-12-16 evening) and fixes
+
+**What worked**
+- The car's MediaPlay signal came 3 times; all were ignored, and no answer was cut off.
+- Two PDFs arrived (in about 20 s and 8 s), with the new progress lines.
+- Hinglish worked end to end.
+- Memory recall worked (the friend's name).
+- Plain answers took 2.6–5 s. Searches took 5–27 s.
+
+**Fixed**
+1. **"hey Jarvis" heard as the question.** The app was already listening, so it was sent to Litos (15 s to
+   "I'm here"). `WakePhrase.Strip` now drops a leading wake phrase. If nothing is left, the phone says "Yes?"
+   itself, at most twice in a row.
+2. **Recogniser "Client" error.** One happened right after a wake word. `AndroidVoiceIo.ListenAsync` now retries
+   once, quietly, on a fresh recogniser, if the error came before any speech.
+3. **A call rang, but not in the car.** The app never noticed it: the audio mode didn't change while the app held
+   the hands-free link. Most likely the car saw a second call arrive while the app's link counted as a call
+   already, so it didn't ring. `CallWatcher` now also follows the call state (`TelephonyCallback`, which needs
+   READ_PHONE_STATE; Play Protect doesn't restrict that permission). It lets go of the car link the moment the
+   phone rings, and logs every audio-mode change.
+
 ### 13.7 Music (dropped 2026-12-16)
 
 A music trial was built (36924b1) to start a song in the user's music app by name and pause it when the song
