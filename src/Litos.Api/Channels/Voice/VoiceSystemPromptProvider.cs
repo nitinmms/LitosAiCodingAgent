@@ -20,6 +20,8 @@ public sealed class VoiceSystemPromptProvider(ISystemPromptProvider inner) : ISy
         - Before work that takes more than a few seconds, say in a few words what you are about to do.
         - If a full answer would be long, give the key point and offer to go on.
         - Never ask the user to look at a screen.
+        - Reply in the language the user speaks, including mixed Hindi and English (Hinglish).
+        - Write Hindi words in Devanagari script, not Latin letters: the phone's text-to-speech voice reads Devanagari correctly but mispronounces Romanised Hindi. English words and names can stay in English letters.
         """;
 
     public async Task<SystemPromptSections?> BuildAsync(ToolRegistry tools, string? workingDirectory, CancellationToken ct)

@@ -2,6 +2,7 @@ import AVFoundation
 import CoreImage
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Pairing with the PC (Android: Components/Pages/Pair.razor). Scans the QR code on Litos.Api's Voice page. The code
 /// can also be read from a photo or screenshot of it, which is how the iOS Simulator (no camera) is paired: drag a
@@ -14,6 +15,7 @@ struct PairView: View {
     @State private var message: String?
     @State private var ok = false
     @State private var photo: PhotosPickerItem?
+    @State private var pickingFile = false
 
     var body: some View {
         Screen {
@@ -35,13 +37,25 @@ struct PairView: View {
                 photo = nil
                 Task {
                     let data = try? await item.loadTransferable(type: Data.self)
-                    guard let text = data.flatMap(Self.qrText) else {
-                        ok = false
-                        message = "No QR code found in that picture. Take a sharper screenshot of the code on the PC's Voice page."
-                        return
-                    }
-                    await pair(text)
+                    await readPhoto(data)
                 }
+            }
+            Button {
+                pickingFile = true
+            } label: {
+                Text("Read the code from a file").font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.text)
+                    .padding(.horizontal, 14).frame(height: 44)
+                    .background(Theme.field, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border))
+            }
+            .buttonStyle(.plain)
+            .disabled(busy)
+            .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.image]) { result in
+                guard case let .success(url) = result else { return }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let data = try? Data(contentsOf: url)
+                Task { await readPhoto(data) }
             }
             if let message {
                 Text(message).font(.system(size: 14)).foregroundStyle(ok ? Theme.good : Theme.bad)
@@ -63,6 +77,16 @@ struct PairView: View {
                 if let text { Task { await pair(text) } }
             }
         }
+    }
+
+    /// Reads the code from picture bytes chosen in Photos or in Files.
+    private func readPhoto(_ data: Data?) async {
+        guard let text = data.flatMap(Self.qrText) else {
+            ok = false
+            message = "No QR code found in that picture. Take a sharper screenshot of the code on the PC's Voice page."
+            return
+        }
+        await pair(text)
     }
 
     /// The text of the first QR code in a picture.

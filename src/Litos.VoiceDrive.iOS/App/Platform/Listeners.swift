@@ -227,7 +227,7 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable 
 
     func speak(_ text: String, language: String, rate: Float) async throws {
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.voice(for: language)
+        utterance.voice = Self.voice(for: Self.spokenLanguage(for: text, configured: language))
         let base = AVSpeechUtteranceDefaultSpeechRate
         utterance.rate = min(max(base * rate, AVSpeechUtteranceMinimumSpeechRate), AVSpeechUtteranceMaximumSpeechRate)
         let done = Signal()
@@ -243,6 +243,14 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable 
     }
 
     func stop() { synthesizer.stopSpeaking(at: .immediate) }
+
+    /// The language voice to speak one reply with. A reply with Devanagari (Hindi or Hinglish written the way the
+    /// voice prompt asks) is spoken by the Hindi voice, which pronounces it and any English words in it properly;
+    /// the configured English voice would read Devanagari or Romanised Hindi as gibberish.
+    static func spokenLanguage(for text: String, configured: String) -> String {
+        let hasDevanagari = text.unicodeScalars.contains { (0x0900...0x097F).contains($0.value) }
+        return hasDevanagari ? "hi-IN" : configured
+    }
 
     /// The best installed voice for the language: premium or enhanced if the user downloaded one.
     static func voice(for language: String) -> AVSpeechSynthesisVoice? {

@@ -15,6 +15,9 @@ final class IOSVoiceIo: VoiceIo, @unchecked Sendable {
     private let tones = Tones()
     private let lock = NSLock()
     private var carOn = false
+    /// The iPhone's on-device recogniser failed to start in this drive (an incomplete or broken language asset),
+    /// so later listens go straight to Apple's servers instead of failing once each time.
+    private var onDeviceBroken = false
 
     init(mic: MicEngine, detector: WakeWordDetector, car: CarWatcher, settings: @escaping () -> VoiceSettings,
          log: @escaping (String) -> Void) {
@@ -56,13 +59,21 @@ final class IOSVoiceIo: VoiceIo, @unchecked Sendable {
     /// making the user start again (Android saw a "Client" error 4 s after the wake word in the 2026-12-16 car test).
     func listen(from: ListenFrom, startTimeout: Duration) async throws -> String? {
         let current = settings()
-        var outcome = try await speech.listen(mic: mic, language: current.language, onDevice: current.onDeviceSpeech, startTimeout: startTimeout)
+        func onDevice() -> Bool { current.onDeviceSpeech && !lock.withLock { onDeviceBroken } }
+        var outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), startTimeout: startTimeout)
         if case let .failed(error, spoke) = outcome {
             log("Speech recognition error: \(describe(error))")
             if !spoke {
+                if onDevice() {
+                    // The Simulator (and a phone mid-download) reports on-device recognition as supported while the
+                    // language asset is incomplete (no mini.json), and every task then fails at once with "Failed to
+                    // initialize recognizer". Use Apple's servers for the rest of the drive instead of asking again.
+                    lock.withLock { onDeviceBroken = true }
+                    log("On-device recognition didn't start; using Apple's servers for this drive.")
+                }
                 log("Listening again.")
                 try await Task.sleep(for: .milliseconds(300))
-                outcome = try await speech.listen(mic: mic, language: current.language, onDevice: current.onDeviceSpeech, startTimeout: startTimeout)
+                outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), startTimeout: startTimeout)
                 if case let .failed(again, _) = outcome { log("Speech recognition error again: \(describe(again))") }
             }
         }
