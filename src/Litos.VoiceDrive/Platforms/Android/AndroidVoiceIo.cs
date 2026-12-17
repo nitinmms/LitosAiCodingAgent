@@ -139,9 +139,12 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
         {
             _log($"Speech recognizer error {failed} before any speech: listening again.");
             await Task.Delay(300, ct);
-            (text, error, _) = await ListenOnceAsync(startTimeout, ct);
+            (text, error, spoke) = await ListenOnceAsync(startTimeout, ct);
             if (error is { } again) _log($"Speech recognizer error again: {again}.");
         }
+        // An error before any speech, even after the retry: recognition can't start, which the driver should hear
+        // about rather than "Sorry, I didn't catch that" (2026-12-17).
+        if (error is { } final && !spoke) throw new SpeechUnavailableException(final.ToString());
         _log(text is null ? $"Heard nothing ({from})." : $"Heard ({from}): \"{text}\"");
         return text;
     }
@@ -337,8 +340,12 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
         _audio.Mode = Mode.Normal;
     }
 
-    public void PlayTone(DriveTone tone) =>
-        _tones.StartTone(tone == DriveTone.Thinking ? Tone.PropAck : Tone.PropBeep2, 150);
+    public void PlayTone(DriveTone tone) => _tones.StartTone(tone switch
+    {
+        DriveTone.Thinking => Tone.PropAck,
+        DriveTone.Unavailable => Tone.PropNack, // falling: something didn't work
+        _ => Tone.PropBeep2,
+    }, tone == DriveTone.Unavailable ? 400 : 150);
 
     public void Dispose()
     {

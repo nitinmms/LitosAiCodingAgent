@@ -74,7 +74,11 @@ final class IOSVoiceIo: VoiceIo, @unchecked Sendable {
                 log("Listening again.")
                 try await Task.sleep(for: .milliseconds(300))
                 outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), quickEnd: current.quickEndOfSpeech, startTimeout: startTimeout)
-                if case let .failed(again, _) = outcome { log("Speech recognition error again: \(describe(again))") }
+                if case let .failed(again, spokeAgain) = outcome {
+                    log("Speech recognition error again: \(describe(again))")
+                    // Twice before any speech: recognition can't start, which the driver should hear about.
+                    if !spokeAgain { throw SpeechUnavailable(reason: describe(again)) }
+                }
             }
         }
         if case let .heard(text) = outcome, !isBlank(text) {

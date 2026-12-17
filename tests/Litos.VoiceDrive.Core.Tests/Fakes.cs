@@ -88,6 +88,9 @@ sealed class FakeVoiceIo : IVoiceIo
         _script.Enqueue("barge-in");
     }
 
+    /// <summary>In <see cref="WillHear"/>: that listen finds speech recognition can't start.</summary>
+    public const string Broken = "<speech recognition broken>";
+
     /// <summary>What the next ListenAsync calls hear, in order; null = silence. With none queued, it hears silence.</summary>
     public void WillHear(params string?[] utterances)
     {
@@ -113,6 +116,11 @@ sealed class FakeVoiceIo : IVoiceIo
     {
         if (_utterances.TryDequeue(out var heard))
         {
+            if (heard == Broken)
+            {
+                _script.Enqueue($"listen {from}: (broken)");
+                throw new SpeechUnavailableException("test");
+            }
             _script.Enqueue($"listen {from}: {heard ?? "(silence)"}");
             if (heard is null) await Task.Delay(startTimeout, ct);
             return heard;

@@ -8,6 +8,8 @@ protocol VoiceIo: AnyObject {
     func waitForWakeWord() async throws
 
     /// Recognises one utterance. Nil when nobody started speaking within `startTimeout` or nothing intelligible was said.
+    /// Throws `SpeechUnavailable` when recognition couldn't start at all (after its own retry), so the drive can say
+    /// so instead of "Sorry, I didn't catch that".
     func listen(from: ListenFrom, startTimeout: Duration) async throws -> String?
 
     /// Speaks one line and returns when it has been spoken. Cancelling stops it mid-word.
@@ -39,6 +41,14 @@ enum DriveTone: String {
     case thinking = "Thinking"
     /// The PC is still working and has said nothing for a while.
     case stillWorking = "StillWorking"
+    /// Speech recognition couldn't start: the wake word was heard but the question can't be.
+    case unavailable = "Unavailable"
+}
+
+/// Speech recognition couldn't start at all (2026-12-17: the Simulator's broken on-device model failed every listen in
+/// under a second). Not "nobody spoke": the driver gets told rather than "Sorry, I didn't catch that".
+struct SpeechUnavailable: Error {
+    var reason: String
 }
 
 enum DriveState: String {
@@ -98,12 +108,14 @@ enum SpokenLines {
     static let stillTrying = "Still trying to reach your computer."
     static let notAnswering = "Your computer at home isn't answering."
     static let takingAWhile = "This is taking a while. I'll keep going; ask me later."
+    /// Said once per drive when speech recognition can't start; after that a tone.
+    static let speechUnavailable = "Sorry, I can't understand speech right now. Speech recognition isn't working on this phone."
     /// Said when the driver ends the conversation with "stop" or "never mind".
     static let okay = "Okay."
     /// Shown when the driver cut Litos off with the wake word.
     static let interrupted = "Interrupted."
 
-    /// Said by the phone itself when the PC has nothing to say yet, taking turns. Hindi ones after a Hindi exchange.
+    /// Said by the phone itself when the PC has nothing to say yet, taking turns. Hindi ones for a Hindi question.
     static let fillers = ["One moment.", "Let me check.", "Sure, give me a second."]
     static let hindiFillers = ["एक सेकंड।", "अभी देखता हूँ।", "हाँ, एक मिनट।"]
     /// Said by the phone during a long quiet stretch, taking turns.
@@ -138,19 +150,28 @@ func hasDevanagari(_ text: String) -> Bool {
 
 /// How long a pause ends the driver's question (docs/ReadMe_VoiceDriveConversation.md §5.2). Voice agents decide from
 /// what was said, not only from silence: a sentence that looks finished ends sooner, one that ends in a word that
-/// means more is coming ("and", "the", "um", "aur") waits the full time.
+/// means more is coming ("and", "the", "aur") waits the full time, and an opener the driver is thinking after
+/// ("okay", "accha", "ab", "so", "um") waits longer still (2026-12-17: "Okay ab aaj" was sent mid-thought).
 enum EndOfSpeech {
     static let quick: TimeInterval = 0.8
     static let full: TimeInterval = 1.4
+    static let longer: TimeInterval = 2.0
 
     private static let moreComing: Set<String> = [
         // English
-        "and", "but", "or", "so", "because", "then", "the", "a", "an", "to", "of", "for", "with", "in", "on", "at",
-        "from", "about", "is", "are", "was", "my", "your", "what", "which", "if", "that", "um", "uh", "er", "hmm",
+        "and", "but", "or", "because", "then", "the", "a", "an", "to", "of", "for", "with", "in", "on", "at",
+        "from", "about", "is", "are", "was", "my", "your", "what", "which", "if", "that",
         "like", "also", "please", "can", "could", "would", "will", "should", "how", "where", "when", "why", "who",
         // Hinglish as iOS writes it in Latin, and in Devanagari
-        "aur", "ki", "ke", "ka", "ko", "toh", "matlab", "ya", "lekin", "par", "mein", "se", "jo", "kya",
-        "और", "कि", "के", "का", "को", "तो", "मतलब", "या", "लेकिन", "पर", "में", "से", "जो", "क्या",
+        "aur", "ki", "ke", "ka", "ko", "ya", "lekin", "par", "mein", "se", "jo", "kya",
+        "और", "कि", "के", "का", "को", "या", "लेकिन", "पर", "में", "से", "जो", "क्या",
+    ]
+
+    /// Words people say while working out what to ask next.
+    private static let openers: Set<String> = [
+        "okay", "ok", "so", "well", "now", "um", "uh", "er", "hmm", "right", "alright", "yeah",
+        "accha", "acha", "achha", "ab", "toh", "matlab", "haan", "han", "aaj", "kal", "suno", "dekho",
+        "अच्छा", "अब", "तो", "मतलब", "हाँ", "आज", "कल",
     ]
 
     /// The pause that ends a question whose transcript so far is `text`.
@@ -160,8 +181,33 @@ enum EndOfSpeech {
             .components(separatedBy: CharacterSet.whitespacesAndNewlines)
             .map { $0.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(CharacterSet(charactersIn: "।॥"))) }
             .filter { !$0.isEmpty }
-        guard words.count >= 2, let last = words.last else { return full }
-        return moreComing.contains(last) ? full : quick
+        guard let last = words.last else { return full }
+        if openers.contains(last) { return longer }
+        if words.count < 2 || moreComing.contains(last) { return full }
+        return quick
+    }
+}
+
+/// Whether the driver spoke Hindi or Hinglish, so the phone's own lines match. iOS's en-IN recogniser writes Hinglish
+/// in Latin letters ("aur kal ka weather"), so common Hindi words count as well as Devanagari.
+enum Hinglish {
+    private static let words: Set<String> = [
+        "hai", "hain", "kya", "ka", "ki", "ke", "ko", "mein", "mujhe", "aap", "aapko", "kal", "aaj", "aur", "bhi",
+        "nahi", "nahin", "kaise", "kitna", "kitne", "kaun", "kahan", "kab", "kyun", "karo", "kariye", "karein", "kar",
+        "bataye", "batao", "batayein", "chahiye", "sakte", "sakta", "sakti", "hoon", "tha", "thi", "raha", "rahi",
+        "rahe", "wala", "wali", "accha", "acha", "achha", "theek", "haan", "ji", "yeh", "woh", "ye", "wo", "iska",
+        "uska", "mera", "meri", "mere", "tumhara", "apna", "sabse", "kuch", "bahut", "abhi", "phir", "toh", "lekin",
+        "matlab", "kyunki", "jo", "se", "kaisa", "kaisi", "denge", "dijiye", "bana", "banao", "chalenge",
+    ]
+
+    static func looksHindi(_ text: String) -> Bool {
+        if hasDevanagari(text) { return true }
+        let tokens = text.lowercased()
+            .components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return false }
+        let hits = tokens.filter { words.contains($0) }.count
+        return hits >= 2 || (hits == 1 && tokens.count <= 3)
     }
 }
 

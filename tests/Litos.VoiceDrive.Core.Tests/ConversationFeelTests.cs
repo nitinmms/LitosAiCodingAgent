@@ -105,30 +105,17 @@ public sealed partial class DriveSessionTests
     }
 
     [Fact]
-    public async Task AfterAHindiAnswer_FillersAreHindi_UntilAnEnglishAnswer()
+    public async Task FillersFollowTheLanguageOfTheQuestion_NotOfTheLastAnswer()
     {
         await using var drive = new Drive(Feel).Start();
-        string[] answers = ["आज धूप है।", "It's twenty degrees."];
-        var count = 0;
-        drive.Queue.Respond = async (request, queue) =>
-        {
-            queue.Reply(request.TurnId, VoiceReplyTypes.Ack, 0);
-            if (request.Type != VoiceRequestTypes.Turn) return;
-            await Task.Delay(200);
-            queue.Reply(request.TurnId, VoiceReplyTypes.Say, 1, answers[Math.Min(Interlocked.Increment(ref count) - 1, 1)]);
-            queue.Reply(request.TurnId, VoiceReplyTypes.Done, 2);
-        };
-        drive.Io.WillHear("aaj mausam kaisa hai", "temperature kitna hai", "and tomorrow", null);
+        drive.Queue.Respond = SlowAnswer(200, "आज धूप है।");
+        drive.Io.WillHear("aur kal ka weather", "Give me a poem about rose", null);
 
         drive.Io.SayWakeWord();
         await drive.BackToWaiting();
 
-        Assert.Equal(
-        [
-            SpokenLines.Fillers[0], answers[0],
-            SpokenLines.HindiFillers[1], answers[1],
-            SpokenLines.Fillers[2], answers[1],
-        ], drive.Io.Spoken);
+        // Hinglish in Latin letters gets a Hindi filler; an English question after a Hindi answer gets an English one.
+        Assert.Equal([SpokenLines.HindiFillers[0], "आज धूप है।", SpokenLines.Fillers[1], "आज धूप है।"], drive.Io.Spoken);
     }
 
     [Fact]
@@ -213,7 +200,7 @@ public sealed partial class DriveSessionTests
     [InlineData("what's the weather in Delhi", true)]
     [InlineData("aaj mausam kaisa hai", true)]
     [InlineData("what's the weather and", false)]
-    [InlineData("send me the, um", false)]
+
     [InlineData("Delhi ka mausam aur", false)]
     [InlineData("दिल्ली का मौसम और", false)]
     [InlineData("what is the", false)]
@@ -221,6 +208,27 @@ public sealed partial class DriveSessionTests
     [InlineData("", false)]
     public void EndOfSpeech_ShortPauseOnlyWhenTheSentenceLooksFinished(string heard, bool quick) =>
         Assert.Equal(quick ? EndOfSpeech.Quick : EndOfSpeech.Full, EndOfSpeech.PauseAfter(heard));
+
+    [Theory]
+    [InlineData("send me the, um")]
+    [InlineData("Okay Ab Aaj")] // 2026-12-17: sent mid-thought
+    [InlineData("Accha")]
+    [InlineData("so what do you think, okay")]
+    public void EndOfSpeech_WaitsLongerAfterAnOpener(string heard) =>
+        Assert.Equal(EndOfSpeech.Longer, EndOfSpeech.PauseAfter(heard));
+
+    [Theory]
+    [InlineData("aur kal ka weather", true)]
+    [InlineData("Is Mamle mein RBI ki Kya guidance Hai", true)]
+    [InlineData("G Bataye", true)]
+    [InlineData("आज मौसम कैसा है", true)]
+    [InlineData("Kya Aap mujhe ek Gulab Ke Phool ka SVG image Bana kar Bhej sakte hain", true)]
+    [InlineData("Give me a poem about rose", false)]
+    [InlineData("Which flower do I like the most", false)]
+    [InlineData("So what do you recommend", false)]
+    [InlineData("Okay so Noori likes to dig the ground when it's a sunny day", false)]
+    [InlineData("Tell me a poem from kids", false)]
+    public void HinglishDetection(string heard, bool hindi) => Assert.Equal(hindi, Hinglish.LooksHindi(heard));
 
     [Fact]
     public void EndOfSpeech_CanBeTurnedOff() =>

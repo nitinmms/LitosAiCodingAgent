@@ -195,6 +195,38 @@ The same behaviour, in `Litos.VoiceDrive.Core` (`DriveSession`, `DriveSettings.F
 `VoiceReplyTypes.Notice` and `VoiceReply.ForNotice(text)` are in `Litos.VoiceDrive.Contracts`, ready for Litos.Api
 to use. Not yet built for Android on this Mac (no .NET 11 SDK here): build the APK on the PC.
 
+### 5.7 Simulator test (2026-12-17 afternoon) and fixes
+
+**What worked (new build, 17:10 drive):** the filler came 1.3–2 s after every question; Litos's first words took
+2–6 s, against 5–33 s on the old build at 16:00; barge-in fired all 3 times it was said and never by itself over
+about 6 minutes of Litos talking (highest score 0.38 against the 0.65 needed); "stop" after a barge-in ended the
+conversation.
+
+**"Hey Jarvis" went dead at the end.** The wake word was heard every time (0.56–0.97). Speech recognition then
+failed within 0.3 s ("Failed to initialize recognizer"), the phone said "Yes?" and "Sorry, I didn't catch that" (neither
+was logged) and went back to waiting. The Simulator's log shows why: iOS sends recognition to the on-device recogniser
+whenever it thinks the language model is installed, even when the app doesn't require on-device, and the Simulator's
+en-IN model is only a placeholder (its `AssetData` holds just `Restore`; `mini.json` is missing). The model was
+reinstalled at 13:42–13:43 and 17:17–17:18, matching the two broken stretches; in between, Apple's servers were used and
+worked. A real iPhone downloads the full model.
+
+**Fixed in both apps:**
+1. **Recognition that can't start is reported**, not passed off as "didn't catch that". `listen` throws
+   `SpeechUnavailable` / `SpeechUnavailableException` when it fails before any speech, even after its retry. The phone
+   then says "Sorry, I can't understand speech right now. Speech recognition isn't working on this phone." once, and
+   plays a short falling tone each time after that, until a listen works again. "Yes?" and "Sorry, I didn't catch that"
+   are now shown and logged like the phone's other lines. On iOS, the server's "Empty recognition" counts as silence,
+   not a failure.
+2. **Fillers follow the language of the question**, not of the last answer (an English question after a Hindi answer got
+   "अभी देखता हूँ।"). `Hinglish.looksHindi` also recognises Hinglish in Latin letters ("aur kal ka weather").
+3. **A longer wait (2 s) after an opener** such as "okay", "accha", "ab", "so", "toh" or "um" ("Okay ab aaj" and
+   "Accha aaj" were sent mid-thought, even with the old 1.4 s). On Android this applies only where the app ends the
+   listen early; Android's own end-of-speech can't be lengthened.
+
+**Seen on the PC side (§4):** long jobs still hit the phone's 3-minute limit, with later questions pushed into the job;
+answers slowed to 25–33 s after a job ran in the 16:00 session (3–6 s in a fresh one); long poems and numbered lists
+were read out, and "1." was split off as a sentence; three start-of-drive pings were acked 30 s or more late.
+
 ## 6. Protocol addition (both sides)
 
 One new reply type, PC → phone; everything else is unchanged and `V` stays 1.

@@ -93,6 +93,9 @@ final class FakeVoiceIo: VoiceIo, @unchecked Sendable {
     /// The wake word while a turn is running (barge-in).
     func sayWakeWordWhileLitosTalks() { bargeIns.post(true) }
 
+    /// In `willHear`: that listen finds speech recognition can't start.
+    static let broken = "<speech recognition broken>"
+
     /// What the next listen calls hear, in order; nil = silence. With none queued, it hears silence.
     func willHear(_ heard: String?...) { lock.withLock { utterances.append(contentsOf: heard) } }
 
@@ -112,6 +115,10 @@ final class FakeVoiceIo: VoiceIo, @unchecked Sendable {
     func listen(from: ListenFrom, startTimeout: Duration) async throws -> String? {
         let next: String?? = lock.withLock { utterances.isEmpty ? .none : .some(utterances.removeFirst()) }
         if case let .some(heard) = next {
+            if heard == Self.broken {
+                record("listen \(from.rawValue): (broken)")
+                throw SpeechUnavailable(reason: "test")
+            }
             record("listen \(from.rawValue): \(heard ?? "(silence)")")
             if heard == nil { try await Task.sleep(for: startTimeout) }
             return heard

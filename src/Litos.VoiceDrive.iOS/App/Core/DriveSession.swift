@@ -31,9 +31,11 @@ final class DriveSession: @unchecked Sendable {
     private var callEndedSignal = Signal()
     private var driveStopping = false
     private var state: DriveState = .stopped
-    /// The conversation is in Hindi (the last question or answer had Devanagari): the phone's own fillers follow.
+    /// The current question is in Hindi or Hinglish: the phone's own fillers follow.
     private var hindi = false
     private var lineTurn = 0
+    /// The driver has been told speech recognition isn't working; until a listen works again, a tone will do.
+    private var speechBrokenSaid = false
 
     /// A new session per drive (§6): the PC keeps one transcript per session.
     let sessionId: String
@@ -227,10 +229,15 @@ final class DriveSession: @unchecked Sendable {
 
     private func converse(_ trigger: Trigger) async throws {
         var text: String?
+        var unavailable = false
         if trigger == .wakeWord {
             setState(.listening)
-            text = try await io.listen(from: .phoneAfterWakeWord, startTimeout: settings.afterWakeWordStart)
-            if let heard = text { text = WakePhrase.strip(heard) } // "hey Jarvis hey Jarvis": still waiting for the question
+            do {
+                text = try await listen(from: .phoneAfterWakeWord, startTimeout: settings.afterWakeWordStart)
+                if let heard = text { text = WakePhrase.strip(heard) } // "hey Jarvis hey Jarvis": still waiting for the question
+            } catch is SpeechUnavailable {
+                unavailable = true
+            }
         }
 
         defer { io.releaseCarAudio() }
@@ -240,39 +247,44 @@ final class DriveSession: @unchecked Sendable {
             try await speakAnnouncements()
             return
         }
-        if isBlank(text) {
-            try await speak(SpokenLines.yes)
-            setState(.listening)
-            text = try await listenInCar(settings.listenStart)
-        }
-        guard var question = text, !isBlank(question) else {
-            try await speak(SpokenLines.didNotCatch)
-            return
-        }
-        if StopPhrase.matches(question) {
-            try await notice(SpokenLines.okay)
-            return
-        }
-
-        while true {
-            let outcome = try await runTurn(question)
-            try await speakAnnouncements()
-            let window: Duration
-            if outcome == .interrupted {
-                window = settings.listenStart
-            } else if outcome == .answered && settings.followUpWindow > .zero {
-                window = settings.followUpWindow
-            } else {
-                break
+        do {
+            if unavailable { throw SpeechUnavailable(reason: "after the wake word") }
+            if isBlank(text) {
+                try await notice(SpokenLines.yes)
+                setState(.listening)
+                text = try await listenInCar(settings.listenStart)
             }
-            setState(.listening)
-            guard let next = try await listenInCar(window), !isBlank(next) else { break }
-            if StopPhrase.matches(next) {
-                // "Stop" / "never mind" after an answer or a barge-in: end the conversation, don't ask Litos.
+            guard var question = text, !isBlank(question) else {
+                try await notice(SpokenLines.didNotCatch)
+                return
+            }
+            if StopPhrase.matches(question) {
                 try await notice(SpokenLines.okay)
-                break
+                return
             }
-            question = next
+
+            while true {
+                let outcome = try await runTurn(question)
+                try await speakAnnouncements()
+                let window: Duration
+                if outcome == .interrupted {
+                    window = settings.listenStart
+                } else if outcome == .answered && settings.followUpWindow > .zero {
+                    window = settings.followUpWindow
+                } else {
+                    break
+                }
+                setState(.listening)
+                guard let next = try await listenInCar(window), !isBlank(next) else { break }
+                if StopPhrase.matches(next) {
+                    // "Stop" / "never mind" after an answer or a barge-in: end the conversation, don't ask Litos.
+                    try await notice(SpokenLines.okay)
+                    break
+                }
+                question = next
+            }
+        } catch is SpeechUnavailable {
+            try await sayListeningIsBroken()
         }
     }
 
@@ -282,14 +294,42 @@ final class DriveSession: @unchecked Sendable {
         var window = window
         var attempt = 0
         while true {
-            guard let heard = try await io.listen(from: .car, startTimeout: window), !isBlank(heard) else { return nil }
+            guard let heard = try await listen(from: .car, startTimeout: window), !isBlank(heard) else { return nil }
             let question = WakePhrase.strip(heard)
             if !question.isEmpty { return question }
             if attempt > 0 { return nil }
             attempt += 1
-            try await speak(SpokenLines.yes)
+            try await notice(SpokenLines.yes)
             setState(.listening)
             window = settings.listenStart
+        }
+    }
+
+    /// `io.listen`, remembering whether speech recognition works, so a breakdown is announced once per breakdown.
+    private func listen(from: ListenFrom, startTimeout: Duration) async throws -> String? {
+        do {
+            let heard = try await io.listen(from: from, startTimeout: startTimeout)
+            lock.withLock { speechBrokenSaid = false }
+            return heard
+        } catch let error as SpeechUnavailable {
+            log("Speech recognition couldn't start (\(error.reason)).")
+            throw error
+        }
+    }
+
+    /// Speech recognition can't start (2026-12-17: the wake word worked, then "Yes?", "Sorry, I didn't catch that"
+    /// and silence, every time). Said once; after that a short tone, so the phone never just goes quiet.
+    private func sayListeningIsBroken() async throws {
+        let first = lock.withLock {
+            defer { speechBrokenSaid = true }
+            return !speechBrokenSaid
+        }
+        if first {
+            try await notice(SpokenLines.speechUnavailable)
+        } else {
+            raise(.notice, "Speech recognition still isn't working.")
+            io.playTone(.unavailable)
+            try await Task.sleep(for: .milliseconds(600)) // let the tone play before the car audio is released
         }
     }
 
@@ -359,7 +399,10 @@ final class DriveSession: @unchecked Sendable {
         let request = VoiceRequest.turn(deviceId: deviceId, sessionId: sessionId, turnId: turnId, text: text)
         guard try await sendWithRetry(request) else { return .failed }
         let sent = clock.now
-        if hasDevanagari(text) { lock.withLock { hindi = true } }
+        // The phone's own lines follow the language of the question (2026-12-17: an English question after a Hindi
+        // answer got "अभी देखता हूँ।").
+        let hindiQuestion = Hinglish.looksHindi(text)
+        lock.withLock { hindi = hindiQuestion }
 
         // docs/ReadMe_VoiceDriveConversation.md §5.1: something audible within about 1.5 s, and no long silences.
         var acked = false
@@ -398,7 +441,6 @@ final class DriveSession: @unchecked Sendable {
                     setState(.working)
                 case VoiceReplyTypes.say where !isBlank(current.text):
                     fillerDue = nil
-                    lock.withLock { hindi = hasDevanagari(current.text!) }
                     raise(.litos, current.text)
                     try await speak(current.text!)
                     setState(.working)

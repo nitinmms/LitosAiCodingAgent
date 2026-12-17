@@ -15,7 +15,8 @@ public interface IVoiceIo
 
     /// <summary>
     /// Recognises one utterance. Null when nobody started speaking within <paramref name="startTimeout"/>
-    /// or nothing intelligible was said.
+    /// or nothing intelligible was said. Throws <see cref="SpeechUnavailableException"/> when recognition couldn't
+    /// start at all (after its own retry), so the drive can say so instead of "Sorry, I didn't catch that".
     /// </summary>
     Task<string?> ListenAsync(ListenFrom from, TimeSpan startTimeout, CancellationToken ct);
 
@@ -54,7 +55,16 @@ public enum DriveTone
 
     /// <summary>The PC is still working and has said nothing for a while.</summary>
     StillWorking,
+
+    /// <summary>Speech recognition couldn't start: the wake word was heard but the question can't be.</summary>
+    Unavailable,
 }
+
+/// <summary>
+/// Speech recognition couldn't start at all (2026-12-17: the wake word worked, then "Yes?", "Sorry, I didn't catch that"
+/// and silence, every time). Not "nobody spoke": the driver gets told.
+/// </summary>
+public sealed class SpeechUnavailableException(string reason) : Exception($"Speech recognition couldn't start: {reason}");
 
 public enum DriveState { Stopped, Waiting, Listening, Sending, Working, Speaking }
 
@@ -147,13 +157,16 @@ public static class SpokenLines
     /// <summary>Shown and logged, never spoken: the call has the car's audio.</summary>
     public const string PausedForCall = "Paused for a phone call.";
 
+    /// <summary>Said once per breakdown when speech recognition can't start; after that a tone.</summary>
+    public const string SpeechUnavailable = "Sorry, I can't understand speech right now. Speech recognition isn't working on this phone.";
+
     /// <summary>Said when the driver ends the conversation with "stop" or "never mind".</summary>
     public const string Okay = "Okay.";
 
     /// <summary>Shown when the driver cut Litos off with the wake word.</summary>
     public const string Interrupted = "Interrupted.";
 
-    /// <summary>Said by the phone itself when the PC has nothing to say yet, taking turns. Hindi ones after a Hindi exchange.</summary>
+    /// <summary>Said by the phone itself when the PC has nothing to say yet, taking turns. Hindi ones for a Hindi question.</summary>
     public static readonly string[] Fillers = ["One moment.", "Let me check.", "Sure, give me a second."];
     public static readonly string[] HindiFillers = ["एक सेकंड।", "अभी देखता हूँ।", "हाँ, एक मिनट।"];
 
@@ -193,22 +206,32 @@ public static class StopPhrase
 /// <summary>
 /// How long a pause ends the driver's question (docs/ReadMe_VoiceDriveConversation.md §5.2). Voice agents decide from
 /// what was said, not only from silence: a sentence that looks finished ends sooner, one that ends in a word that
-/// means more is coming ("and", "the", "um", "aur") waits the full time.
+/// means more is coming ("and", "the", "aur") waits the full time, and an opener the driver is thinking after
+/// ("okay", "accha", "ab", "so", "um") waits longer still (2026-12-17: "Okay ab aaj" was sent mid-thought).
 /// </summary>
 public static class EndOfSpeech
 {
     public static readonly TimeSpan Quick = TimeSpan.FromMilliseconds(800);
     public static readonly TimeSpan Full = TimeSpan.FromMilliseconds(1400);
+    public static readonly TimeSpan Longer = TimeSpan.FromMilliseconds(2000);
 
     static readonly HashSet<string> MoreComing = new(StringComparer.Ordinal)
     {
         // English
-        "and", "but", "or", "so", "because", "then", "the", "a", "an", "to", "of", "for", "with", "in", "on", "at",
-        "from", "about", "is", "are", "was", "my", "your", "what", "which", "if", "that", "um", "uh", "er", "hmm",
+        "and", "but", "or", "because", "then", "the", "a", "an", "to", "of", "for", "with", "in", "on", "at",
+        "from", "about", "is", "are", "was", "my", "your", "what", "which", "if", "that",
         "like", "also", "please", "can", "could", "would", "will", "should", "how", "where", "when", "why", "who",
         // Hinglish as the recogniser writes it in Latin, and in Devanagari
-        "aur", "ki", "ke", "ka", "ko", "toh", "matlab", "ya", "lekin", "par", "mein", "se", "jo", "kya",
-        "और", "कि", "के", "का", "को", "तो", "मतलब", "या", "लेकिन", "पर", "में", "से", "जो", "क्या",
+        "aur", "ki", "ke", "ka", "ko", "ya", "lekin", "par", "mein", "se", "jo", "kya",
+        "और", "कि", "के", "का", "को", "या", "लेकिन", "पर", "में", "से", "जो", "क्या",
+    };
+
+    /// <summary>Words people say while working out what to ask next.</summary>
+    static readonly HashSet<string> Openers = new(StringComparer.Ordinal)
+    {
+        "okay", "ok", "so", "well", "now", "um", "uh", "er", "hmm", "right", "alright", "yeah",
+        "accha", "acha", "achha", "ab", "toh", "matlab", "haan", "han", "aaj", "kal", "suno", "dekho",
+        "अच्छा", "अब", "तो", "मतलब", "हाँ", "आज", "कल",
     };
 
     /// <summary>The pause that ends a question whose transcript so far is <paramref name="text"/>.</summary>
@@ -217,12 +240,42 @@ public static class EndOfSpeech
         if (!quickEnabled || string.IsNullOrWhiteSpace(text)) return Full;
         var words = text.ToLowerInvariant()
             .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
-            .Select(w => w.Trim().Trim(PunctuationAndDandas()))
+            .Select(w => w.Trim(PunctuationAndDandas))
             .Where(w => w.Length > 0)
             .ToList();
-        if (words.Count < 2) return Full;
-        return MoreComing.Contains(words[^1]) ? Full : Quick;
+        if (words.Count == 0) return Full;
+        if (Openers.Contains(words[^1])) return Longer;
+        if (words.Count < 2 || MoreComing.Contains(words[^1])) return Full;
+        return Quick;
     }
 
-    static char[] PunctuationAndDandas() => ['.', ',', '?', '!', ';', ':', '"', '\'', '…', '-', '।', '॥', '(', ')'];
+    static readonly char[] PunctuationAndDandas = ['.', ',', '?', '!', ';', ':', '"', '\'', '…', '-', '।', '॥', '(', ')'];
+}
+
+/// <summary>
+/// Whether the driver spoke Hindi or Hinglish, so the phone's own lines match. The en-IN recogniser writes Hinglish in
+/// Latin letters ("aur kal ka weather"), so common Hindi words count as well as Devanagari.
+/// </summary>
+public static class Hinglish
+{
+    static readonly HashSet<string> Words = new(StringComparer.Ordinal)
+    {
+        "hai", "hain", "kya", "ka", "ki", "ke", "ko", "mein", "mujhe", "aap", "aapko", "kal", "aaj", "aur", "bhi",
+        "nahi", "nahin", "kaise", "kitna", "kitne", "kaun", "kahan", "kab", "kyun", "karo", "kariye", "karein", "kar",
+        "bataye", "batao", "batayein", "chahiye", "sakte", "sakta", "sakti", "hoon", "tha", "thi", "raha", "rahi",
+        "rahe", "wala", "wali", "accha", "acha", "achha", "theek", "haan", "ji", "yeh", "woh", "ye", "wo", "iska",
+        "uska", "mera", "meri", "mere", "tumhara", "apna", "sabse", "kuch", "bahut", "abhi", "phir", "toh", "lekin",
+        "matlab", "kyunki", "jo", "se", "kaisa", "kaisi", "denge", "dijiye", "bana", "banao", "chalenge",
+    };
+
+    public static bool LooksHindi(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (SpokenLines.HasDevanagari(text)) return true;
+        var tokens = new string(text.ToLowerInvariant().Select(c => char.IsLetter(c) ? c : ' ').ToArray())
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 0) return false;
+        var hits = tokens.Count(Words.Contains);
+        return hits >= 2 || (hits == 1 && tokens.Length <= 3);
+    }
 }

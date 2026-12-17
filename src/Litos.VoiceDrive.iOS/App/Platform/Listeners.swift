@@ -171,7 +171,8 @@ final class SpeechListener: @unchecked Sendable {
                 let (spoke, text) = lock.withLock { (lastHeardAt != nil, latest) }
                 if let text, !text.isEmpty {
                     finish(.heard(text))
-                } else if (error as NSError).code == 1110 || (error as NSError).code == 216 || (error as NSError).code == 301 {
+                } else if [1110, 216, 301].contains((error as NSError).code)
+                            || (error as NSError).localizedDescription.contains("Empty recognition") {
                     finish(.nothing) // "no speech detected" / cancelled
                 } else {
                     finish(.failed(error, spoke: spoke))
@@ -272,9 +273,16 @@ final class Tones {
     private var player: AVAudioPlayer?
     private lazy var thinking = Self.wav(beeps: [(880, 0.15)])
     private lazy var stillWorking = Self.wav(beeps: [(660, 0.09), (0, 0.06), (660, 0.09)])
+    /// Falling: something didn't work.
+    private lazy var unavailable = Self.wav(beeps: [(523, 0.14), (0, 0.04), (392, 0.22)])
 
     func play(_ tone: DriveTone) {
-        let data = tone == .thinking ? thinking : stillWorking
+        let data: Data
+        switch tone {
+        case .thinking: data = thinking
+        case .stillWorking: data = stillWorking
+        case .unavailable: data = unavailable
+        }
         player = try? AVAudioPlayer(data: data)
         player?.volume = 0.6
         player?.play()

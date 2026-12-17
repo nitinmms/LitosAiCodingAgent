@@ -33,9 +33,11 @@ public sealed class DriveSession
     bool _onCall;
     TaskCompletionSource _callEnded = NewSignal();
     DriveState _state = DriveState.Stopped;
-    /// <summary>The conversation is in Hindi (the last question or answer had Devanagari): the phone's own fillers follow.</summary>
+    /// <summary>The current question is in Hindi or Hinglish: the phone's own fillers follow.</summary>
     bool _hindi;
     int _lineTurn;
+    /// <summary>The driver has been told speech recognition isn't working; until a listen works again, a tone will do.</summary>
+    bool _speechBrokenSaid;
 
     /// <param name="onFile">Called (on the polling thread; must not block) for every <c>file</c> reply: a file Litos
     /// sent to the phone. Files belong to no turn, so they are handed over whenever they arrive.</param>
@@ -250,11 +252,19 @@ public sealed class DriveSession
     async Task ConverseAsync(Trigger trigger, CancellationToken ct)
     {
         string? text = null;
+        var unavailable = false;
         if (trigger == Trigger.WakeWord)
         {
             SetState(DriveState.Listening);
-            text = await _io.ListenAsync(ListenFrom.PhoneAfterWakeWord, _settings.AfterWakeWordStart, ct);
-            if (text is not null) text = WakePhrase.Strip(text); // "hey Jarvis hey Jarvis": still waiting for the question
+            try
+            {
+                text = await ListenAsync(ListenFrom.PhoneAfterWakeWord, _settings.AfterWakeWordStart, ct);
+                if (text is not null) text = WakePhrase.Strip(text); // "hey Jarvis hey Jarvis": still waiting for the question
+            }
+            catch (SpeechUnavailableException)
+            {
+                unavailable = true;
+            }
         }
 
         await _io.UseCarAudioAsync(ct);
@@ -265,41 +275,49 @@ public sealed class DriveSession
                 await SpeakAnnouncementsAsync(ct);
                 return;
             }
-            if (string.IsNullOrWhiteSpace(text))
+            try
             {
-                await SpeakAsync(SpokenLines.Yes, ct);
-                SetState(DriveState.Listening);
-                text = await ListenInCarAsync(_settings.ListenStart, ct);
-            }
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                await SpeakAsync(SpokenLines.DidNotCatch, ct);
-                return;
-            }
-            if (StopPhrase.Matches(text))
-            {
-                await NoticeAsync(SpokenLines.Okay, ct);
-                return;
-            }
-
-            while (true)
-            {
-                var outcome = await RunTurnAsync(text, ct);
-                await SpeakAnnouncementsAsync(ct);
-                TimeSpan window;
-                if (outcome == TurnOutcome.Interrupted) window = _settings.ListenStart;
-                else if (outcome == TurnOutcome.Answered && _settings.FollowUpWindow > TimeSpan.Zero) window = _settings.FollowUpWindow;
-                else break;
-
-                SetState(DriveState.Listening);
-                text = await ListenInCarAsync(window, ct);
-                if (string.IsNullOrWhiteSpace(text)) break;
+                if (unavailable) throw new SpeechUnavailableException("after the wake word");
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    await NoticeAsync(SpokenLines.Yes, ct);
+                    SetState(DriveState.Listening);
+                    text = await ListenInCarAsync(_settings.ListenStart, ct);
+                }
+                if (string.IsNullOrWhiteSpace(text))
+                {
+                    await NoticeAsync(SpokenLines.DidNotCatch, ct);
+                    return;
+                }
                 if (StopPhrase.Matches(text))
                 {
-                    // "Stop" / "never mind" after an answer or a barge-in: end the conversation, don't ask Litos.
                     await NoticeAsync(SpokenLines.Okay, ct);
-                    break;
+                    return;
                 }
+
+                while (true)
+                {
+                    var outcome = await RunTurnAsync(text, ct);
+                    await SpeakAnnouncementsAsync(ct);
+                    TimeSpan window;
+                    if (outcome == TurnOutcome.Interrupted) window = _settings.ListenStart;
+                    else if (outcome == TurnOutcome.Answered && _settings.FollowUpWindow > TimeSpan.Zero) window = _settings.FollowUpWindow;
+                    else break;
+
+                    SetState(DriveState.Listening);
+                    text = await ListenInCarAsync(window, ct);
+                    if (string.IsNullOrWhiteSpace(text)) break;
+                    if (StopPhrase.Matches(text))
+                    {
+                        // "Stop" / "never mind" after an answer or a barge-in: end the conversation, don't ask Litos.
+                        await NoticeAsync(SpokenLines.Okay, ct);
+                        break;
+                    }
+                }
+            }
+            catch (SpeechUnavailableException)
+            {
+                await SayListeningIsBrokenAsync(ct);
             }
         }
         finally
@@ -316,15 +334,53 @@ public sealed class DriveSession
     {
         for (var attempt = 0; ; attempt++)
         {
-            var heard = await _io.ListenAsync(ListenFrom.Car, window, ct);
+            var heard = await ListenAsync(ListenFrom.Car, window, ct);
             if (string.IsNullOrWhiteSpace(heard)) return null;
             var question = WakePhrase.Strip(heard);
             if (question.Length > 0) return question;
             if (attempt > 0) return null;
-            await SpeakAsync(SpokenLines.Yes, ct);
+            await NoticeAsync(SpokenLines.Yes, ct);
             SetState(DriveState.Listening);
             window = _settings.ListenStart;
         }
+    }
+
+    /// <summary><see cref="IVoiceIo.ListenAsync"/>, remembering whether speech recognition works, so a breakdown is announced once.</summary>
+    async Task<string?> ListenAsync(ListenFrom from, TimeSpan startTimeout, CancellationToken ct)
+    {
+        try
+        {
+            var heard = await _io.ListenAsync(from, startTimeout, ct);
+            lock (_gate) _speechBrokenSaid = false;
+            return heard;
+        }
+        catch (SpeechUnavailableException ex)
+        {
+            _log(ex.Message);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Speech recognition can't start (2026-12-17: the wake word worked, then "Yes?", "Sorry, I didn't catch that" and
+    /// silence, every time). Said once; after that a short tone, so the phone never just goes quiet.
+    /// </summary>
+    async Task SayListeningIsBrokenAsync(CancellationToken ct)
+    {
+        bool first;
+        lock (_gate)
+        {
+            first = !_speechBrokenSaid;
+            _speechBrokenSaid = true;
+        }
+        if (first)
+        {
+            await NoticeAsync(SpokenLines.SpeechUnavailable, ct);
+            return;
+        }
+        Raise(DriveEventKind.Notice, "Speech recognition still isn't working.");
+        _io.PlayTone(DriveTone.Unavailable);
+        await Task.Delay(600, ct); // let the tone play before the car audio is released
     }
 
     async Task<TurnOutcome> RunTurnAsync(string text, CancellationToken ct)
@@ -356,7 +412,10 @@ public sealed class DriveSession
             var request = VoiceRequest.Turn(_deviceId, SessionId, turnId, text, DateTimeOffset.UtcNow);
             if (!await SendWithRetryAsync(request, turnCts.Token)) return TurnOutcome.Failed;
             var sent = Stopwatch.StartNew();
-            if (SpokenLines.HasDevanagari(text)) lock (_gate) _hindi = true;
+            // The phone's own lines follow the language of the question (2026-12-17: an English question after a Hindi
+            // answer got "अभी देखता हूँ।").
+            var hindiQuestion = Hinglish.LooksHindi(text);
+            lock (_gate) _hindi = hindiQuestion;
 
             // docs/ReadMe_VoiceDriveConversation.md §5.1: something audible within about 1.5 s, and no long silences.
             var acked = false;
@@ -399,7 +458,6 @@ public sealed class DriveSession
                             break;
                         case VoiceReplyTypes.Say when !string.IsNullOrWhiteSpace(reply.Text):
                             fillerDue = null;
-                            lock (_gate) _hindi = SpokenLines.HasDevanagari(reply.Text);
                             Raise(DriveEventKind.Litos, reply.Text);
                             await SpeakAsync(reply.Text, turnCts.Token);
                             SetState(DriveState.Working);

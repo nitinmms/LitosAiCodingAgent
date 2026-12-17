@@ -96,27 +96,16 @@ final class ConversationFeelTests: XCTestCase {
         await drive.dispose()
     }
 
-    func testAfterAHindiAnswer_FillersAreHindi_UntilAnEnglishAnswer() async throws {
+    func testFillersFollowTheLanguageOfTheQuestion_NotOfTheLastAnswer() async throws {
         let drive = Drive(Self.settings).start()
-        let answers = ["आज धूप है।", "It's twenty degrees."]
-        let count = Counter()
-        drive.queue.respond = { request, queue in
-            queue.reply(request.turnId, VoiceReplyTypes.ack, 0)
-            guard request.type == VoiceRequestTypes.turn else { return }
-            try? await Task.sleep(for: .milliseconds(200))
-            queue.reply(request.turnId, VoiceReplyTypes.say, 1, answers[min(count.next(), 1)])
-            queue.reply(request.turnId, VoiceReplyTypes.done, 2)
-        }
-        drive.io.willHear("aaj mausam kaisa hai", "temperature kitna hai", "and tomorrow", nil)
+        drive.queue.respond = Self.slowAnswer(after: .milliseconds(200), "आज धूप है।")
+        drive.io.willHear("aur kal ka weather", "Give me a poem about rose", nil)
 
         drive.io.sayWakeWord()
         try await drive.backToWaiting()
 
-        XCTAssertEqual(drive.io.spoken, [
-            SpokenLines.fillers[0], answers[0],
-            SpokenLines.hindiFillers[1], answers[1],
-            SpokenLines.fillers[2], answers[1],
-        ])
+        // Hinglish in Latin letters gets a Hindi filler; an English question after a Hindi answer gets an English one.
+        XCTAssertEqual(drive.io.spoken, [SpokenLines.hindiFillers[0], "आज धूप है।", SpokenLines.fillers[1], "आज धूप है।"])
         await drive.dispose()
     }
 
@@ -198,13 +187,27 @@ final class ConversationFeelTests: XCTestCase {
         XCTAssertEqual(EndOfSpeech.pause(after: "what's the weather in Delhi"), EndOfSpeech.quick)
         XCTAssertEqual(EndOfSpeech.pause(after: "aaj mausam kaisa hai"), EndOfSpeech.quick)
         XCTAssertEqual(EndOfSpeech.pause(after: "what's the weather and"), EndOfSpeech.full)
-        XCTAssertEqual(EndOfSpeech.pause(after: "send me the, um"), EndOfSpeech.full)
+        XCTAssertEqual(EndOfSpeech.pause(after: "send me the, um"), EndOfSpeech.longer)
+        XCTAssertEqual(EndOfSpeech.pause(after: "Okay Ab Aaj"), EndOfSpeech.longer) // 2026-12-17: sent mid-thought
+        XCTAssertEqual(EndOfSpeech.pause(after: "Accha"), EndOfSpeech.longer)
+        XCTAssertEqual(EndOfSpeech.pause(after: "so what do you think, okay"), EndOfSpeech.longer)
         XCTAssertEqual(EndOfSpeech.pause(after: "Delhi ka mausam aur"), EndOfSpeech.full)
         XCTAssertEqual(EndOfSpeech.pause(after: "दिल्ली का मौसम और"), EndOfSpeech.full)
         XCTAssertEqual(EndOfSpeech.pause(after: "what is the"), EndOfSpeech.full)
         XCTAssertEqual(EndOfSpeech.pause(after: "weather"), EndOfSpeech.full) // one word: probably more coming
         XCTAssertEqual(EndOfSpeech.pause(after: ""), EndOfSpeech.full)
         XCTAssertEqual(EndOfSpeech.pause(after: "what's the weather in Delhi", quickEnabled: false), EndOfSpeech.full)
+    }
+
+    func testHinglishDetection() {
+        for hindi in ["aur kal ka weather", "Is Mamle mein RBI ki Kya guidance Hai", "G Bataye", "आज मौसम कैसा है",
+                      "Kya Aap mujhe ek Gulab Ke Phool ka SVG image Bana kar Bhej sakte hain"] {
+            XCTAssertTrue(Hinglish.looksHindi(hindi), hindi)
+        }
+        for english in ["Give me a poem about rose", "Which flower do I like the most", "So what do you recommend",
+                        "Okay so Noori likes to dig the ground when it's a sunny day", "Tell me a poem from kids"] {
+            XCTAssertFalse(Hinglish.looksHindi(english), english)
+        }
     }
 
     func testDevanagariDetection() {
