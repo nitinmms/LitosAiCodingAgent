@@ -72,8 +72,12 @@ struct DriveSettings {
     var ackSoft: Duration = .seconds(10)
     /// No ack this long after a successful send: "Your computer at home isn't answering."
     var ackHard: Duration = .seconds(30)
-    /// A "still working" tone after this long without anything to say, repeating.
-    var stillWorkingEvery: Duration = .seconds(15)
+    /// Nothing to say this long after sending: the phone says a short filler itself ("One moment."), once per turn.
+    /// Zero turns it off. (docs/ReadMe_VoiceDriveConversation.md §5.1)
+    var fillerAfter: Duration = .milliseconds(1200)
+    /// Once the PC has the question, no gap longer than this without a sound: a tone, and every second time a short
+    /// spoken line ("Still on it.") instead. Any reply from the PC starts the gap again.
+    var stillWorkingEvery: Duration = .seconds(8)
     /// The phone stops waiting this long after sending; the PC keeps working.
     var giveUpAfter: Duration = .seconds(180)
     var pingTimeout: Duration = .seconds(10)
@@ -89,6 +93,12 @@ enum SpokenLines {
     static let stillTrying = "Still trying to reach your computer."
     static let notAnswering = "Your computer at home isn't answering."
     static let takingAWhile = "This is taking a while. I'll keep going; ask me later."
+    /// Said by the phone itself when the PC has nothing to say yet, taking turns. Hindi ones after a Hindi exchange.
+    static let fillers = ["One moment.", "Let me check.", "Sure, give me a second."]
+    static let hindiFillers = ["एक सेकंड।", "अभी देखता हूँ।", "हाँ, एक मिनट।"]
+    /// Said by the phone during a long quiet stretch, taking turns.
+    static let stillOnIt = ["Still on it.", "Still working on it.", "Bear with me."]
+    static let hindiStillOnIt = ["अभी काम चल रहा है।", "बस थोड़ी देर।", "अभी भी कर रहा हूँ।"]
     /// Shown and logged, never spoken: the call has the car's audio.
     static let pausedForCall = "Paused for a phone call."
 
@@ -108,6 +118,40 @@ enum SpokenLines {
         default: kind = "file"
         }
         return title.isEmpty ? "I've saved a \(kind) to your phone." : "I've saved the \(kind) \(title) to your phone."
+    }
+}
+
+/// Whether the text is (partly) in Devanagari, the script the voice prompt asks Litos to use for Hindi and Hinglish.
+func hasDevanagari(_ text: String) -> Bool {
+    text.unicodeScalars.contains { (0x0900...0x097F).contains($0.value) }
+}
+
+/// How long a pause ends the driver's question (docs/ReadMe_VoiceDriveConversation.md §5.2). Voice agents decide from
+/// what was said, not only from silence: a sentence that looks finished ends sooner, one that ends in a word that
+/// means more is coming ("and", "the", "um", "aur") waits the full time.
+enum EndOfSpeech {
+    static let quick: TimeInterval = 0.8
+    static let full: TimeInterval = 1.4
+
+    private static let moreComing: Set<String> = [
+        // English
+        "and", "but", "or", "so", "because", "then", "the", "a", "an", "to", "of", "for", "with", "in", "on", "at",
+        "from", "about", "is", "are", "was", "my", "your", "what", "which", "if", "that", "um", "uh", "er", "hmm",
+        "like", "also", "please", "can", "could", "would", "will", "should", "how", "where", "when", "why", "who",
+        // Hinglish as iOS writes it in Latin, and in Devanagari
+        "aur", "ki", "ke", "ka", "ko", "toh", "matlab", "ya", "lekin", "par", "mein", "se", "jo", "kya",
+        "और", "कि", "के", "का", "को", "तो", "मतलब", "या", "लेकिन", "पर", "में", "से", "जो", "क्या",
+    ]
+
+    /// The pause that ends a question whose transcript so far is `text`.
+    static func pause(after text: String, quickEnabled: Bool = true) -> TimeInterval {
+        guard quickEnabled else { return full }
+        let words = text.lowercased()
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .map { $0.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(CharacterSet(charactersIn: "।॥"))) }
+            .filter { !$0.isEmpty }
+        guard words.count >= 2, let last = words.last else { return full }
+        return moreComing.contains(last) ? full : quick
     }
 }
 

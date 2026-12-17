@@ -341,7 +341,10 @@ final class DriveSessionTests: XCTestCase {
         drive.io.sayWakeWord()
         try await drive.backToWaiting()
 
-        XCTAssertEqual(drive.io.spoken, [SpokenLines.takingAWhile])
+        // Quiet gaps along the way: a tone, then a spoken "still on it", taking turns (ReadMe_VoiceDriveConversation §5.1).
+        XCTAssertEqual(drive.io.spoken.last, SpokenLines.takingAWhile)
+        XCTAssertTrue(drive.io.spoken.dropLast().allSatisfy { SpokenLines.stillOnIt.contains($0) })
+        XCTAssertFalse(drive.io.spoken.dropLast().isEmpty)
         XCTAssertFalse(drive.io.script.contains { $0.hasPrefix("listen Car") })
         await drive.dispose()
     }

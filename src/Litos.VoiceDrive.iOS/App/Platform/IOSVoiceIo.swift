@@ -60,7 +60,7 @@ final class IOSVoiceIo: VoiceIo, @unchecked Sendable {
     func listen(from: ListenFrom, startTimeout: Duration) async throws -> String? {
         let current = settings()
         func onDevice() -> Bool { current.onDeviceSpeech && !lock.withLock { onDeviceBroken } }
-        var outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), startTimeout: startTimeout)
+        var outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), quickEnd: current.quickEndOfSpeech, startTimeout: startTimeout)
         if case let .failed(error, spoke) = outcome {
             log("Speech recognition error: \(describe(error))")
             if !spoke {
@@ -73,7 +73,7 @@ final class IOSVoiceIo: VoiceIo, @unchecked Sendable {
                 }
                 log("Listening again.")
                 try await Task.sleep(for: .milliseconds(300))
-                outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), startTimeout: startTimeout)
+                outcome = try await speech.listen(mic: mic, language: current.language, onDevice: onDevice(), quickEnd: current.quickEndOfSpeech, startTimeout: startTimeout)
                 if case let .failed(again, _) = outcome { log("Speech recognition error again: \(describe(again))") }
             }
         }

@@ -55,6 +55,10 @@ struct SettingsView: View {
                     sub: "iOS's built-in recogniser, after the wake word only. On: offline where iOS supports it. Off: Apple's servers, which can be more accurate.") {
                     Toggle("", isOn: Binding(get: { s.onDeviceSpeech }, set: { v in update { $0.onDeviceSpeech = v } })).labelsHidden().tint(Theme.amber)
                 }
+                Row(label: "Answer sooner when you've finished",
+                    sub: "Sends your question after a short pause (0.8 s) when the sentence sounds finished, and waits the full 1.4 s after words like \"and\" or \"um\". Turn off if it cuts you off.") {
+                    Toggle("", isOn: Binding(get: { s.quickEndOfSpeech }, set: { v in update { $0.quickEndOfSpeech = v } })).labelsHidden().tint(Theme.amber)
+                }
                 Row(label: "Steering-wheel buttons",
                     sub: "Next/Previous on the wheel act as Talk and Interrupt. iOS only sends them to the app playing audio, so music playing from this phone pauses during a drive. Takes effect at the next Start.") {
                     Toggle("", isOn: Binding(get: { s.steeringWheelButtons }, set: { v in update { $0.steeringWheelButtons = v } })).labelsHidden().tint(Theme.amber)

@@ -31,6 +31,9 @@ final class DriveSession: @unchecked Sendable {
     private var callEndedSignal = Signal()
     private var driveStopping = false
     private var state: DriveState = .stopped
+    /// The conversation is in Hindi (the last question or answer had Devanagari): the phone's own fillers follow.
+    private var hindi = false
+    private var lineTurn = 0
 
     /// A new session per drive (§6): the PC keeps one transcript per session.
     let sessionId: String
@@ -318,55 +321,104 @@ final class DriveSession: @unchecked Sendable {
         let request = VoiceRequest.turn(deviceId: deviceId, sessionId: sessionId, turnId: turnId, text: text)
         guard try await sendWithRetry(request) else { return .failed }
         let sent = clock.now
+        if hasDevanagari(text) { lock.withLock { hindi = true } }
 
-        var reply = try await inbox.next(timeout: settings.ackSoft)
-        if reply == nil {
-            try await notice(SpokenLines.stillTrying)
-            reply = try await inbox.next(timeout: remaining(settings.ackHard, since: sent))
-            if reply == nil {
-                try await notice(SpokenLines.notAnswering)
-                return .failed
-            }
-        }
-        io.playTone(.thinking)
-        setState(.working)
-
+        // docs/ReadMe_VoiceDriveConversation.md §5.1: something audible within about 1.5 s, and no long silences.
+        var acked = false
+        var warnedNoAck = false
+        var fillerDue: ContinuousClock.Instant? = settings.fillerAfter > .zero ? sent + settings.fillerAfter : nil
+        var lastSound = sent
+        var quietGaps = 0
         var lastSeq = -1
+
         while true {
+            var deadline = fillerDue ?? sent + settings.giveUpAfter
+            if acked {
+                deadline = min(deadline, lastSound + settings.stillWorkingEvery, sent + settings.giveUpAfter)
+            } else {
+                deadline = min(deadline, sent + (warnedNoAck ? settings.ackHard : settings.ackSoft))
+            }
+            let reply = try await inbox.next(timeout: max(.zero, deadline - clock.now))
+
             if let current = reply {
-                if current.seq > lastSeq {
-                    lastSeq = current.seq
-                    switch current.type {
-                    case VoiceReplyTypes.tool where !isBlank(current.text):
-                        raise(.tool, current.text)
-                        try await speak(current.text!)
-                        setState(.working)
-                    case VoiceReplyTypes.say where !isBlank(current.text):
-                        raise(.litos, current.text)
-                        try await speak(current.text!)
-                        setState(.working)
-                    case VoiceReplyTypes.error:
-                        try await notice(current.text ?? "Sorry, something went wrong on the computer.")
-                        return .answered
-                    case VoiceReplyTypes.done:
-                        return .answered
-                    default:
-                        break
-                    }
-                } else {
-                    log("Ignored repeated reply \(current.type) seq \(current.seq) for \(turnId).")
+                if !acked {
+                    acked = true
+                    io.playTone(.thinking)
+                    setState(.working)
                 }
+                lastSound = clock.now
+                guard current.seq > lastSeq else {
+                    log("Ignored repeated reply \(current.type) seq \(current.seq) for \(turnId).")
+                    continue
+                }
+                lastSeq = current.seq
+                switch current.type {
+                case VoiceReplyTypes.tool where !isBlank(current.text):
+                    fillerDue = nil
+                    raise(.tool, current.text)
+                    try await speak(current.text!)
+                    setState(.working)
+                case VoiceReplyTypes.say where !isBlank(current.text):
+                    fillerDue = nil
+                    lock.withLock { hindi = hasDevanagari(current.text!) }
+                    raise(.litos, current.text)
+                    try await speak(current.text!)
+                    setState(.working)
+                case VoiceReplyTypes.error:
+                    try await notice(current.text ?? "Sorry, something went wrong on the computer.")
+                    return .answered
+                case VoiceReplyTypes.done:
+                    return .answered
+                default:
+                    break
+                }
+                lastSound = clock.now
+                quietGaps = 0
+                continue
             }
 
-            let left = remaining(settings.giveUpAfter, since: sent)
-            if left <= .zero {
+            let now = clock.now
+            if let due = fillerDue, now >= due {
+                fillerDue = nil
+                try await notice(nextLine(SpokenLines.fillers, SpokenLines.hindiFillers))
+                setState(acked ? .working : .sending)
+                lastSound = clock.now
+                continue
+            }
+            if !acked {
+                if now - sent >= settings.ackHard {
+                    try await notice(SpokenLines.notAnswering)
+                    return .failed
+                }
+                if !warnedNoAck && now - sent >= settings.ackSoft {
+                    warnedNoAck = true
+                    try await notice(SpokenLines.stillTrying)
+                }
+                continue
+            }
+            if now - sent >= settings.giveUpAfter {
                 try await notice(SpokenLines.takingAWhile)
                 return .failed
             }
-            reply = try await inbox.next(timeout: min(left, settings.stillWorkingEvery))
-            if reply == nil && remaining(settings.giveUpAfter, since: sent) > .zero {
-                io.playTone(.stillWorking)
+            if now - lastSound >= settings.stillWorkingEvery {
+                quietGaps += 1
+                if quietGaps % 2 == 0 {
+                    try await notice(nextLine(SpokenLines.stillOnIt, SpokenLines.hindiStillOnIt))
+                    setState(.working)
+                } else {
+                    io.playTone(.stillWorking)
+                }
+                lastSound = clock.now
             }
+        }
+    }
+
+    /// The next of the phone's own lines, taking turns; Hindi ones if the conversation is in Hindi.
+    private func nextLine(_ english: [String], _ hindiLines: [String]) -> String {
+        lock.withLock {
+            let lines = hindi ? hindiLines : english
+            defer { lineTurn += 1 }
+            return lines[lineTurn % lines.count]
         }
     }
 
@@ -417,6 +469,14 @@ final class DriveSession: @unchecked Sendable {
                 for reply in try await queue.receive() {
                     if reply.type == VoiceReplyTypes.file {
                         if let file = reply.file { offerFile(file) }
+                        continue
+                    }
+                    if reply.type == VoiceReplyTypes.notice {
+                        // A background job finished: said at the next quiet moment, never over an answer.
+                        if let text = reply.text, !isBlank(text) {
+                            log("Notice from Litos: \(text)")
+                            announce(text)
+                        }
                         continue
                     }
                     if let inbox = lock.withLock({ inboxes[reply.turnId] }) {

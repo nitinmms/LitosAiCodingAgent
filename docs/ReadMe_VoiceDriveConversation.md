@@ -39,7 +39,7 @@ More reading: [HF latency playbook](https://huggingface.co/blog/dvalle08/voice-a
 
 | Moment | Today | Target |
 |---|---|---|
-| Driver stops talking → phone sends | 1.4 s fixed | 0.7 s when the sentence is complete, 1.4 s otherwise |
+| Driver stops talking → phone sends | 1.4 s fixed | 0.8 s when the sentence is complete, 1.4 s otherwise |
 | Question sent → first sound | a tone, then silence | under 1.5 s (phone filler) |
 | Question sent → first word of the answer | 6–11 s (26–40 s after a job) | 2–4 s for ordinary questions |
 | Gap with no sound while working | up to 15 s | no more than about 8 s |
@@ -119,10 +119,11 @@ The turn should end quickly; the work carries on.
 
 ### 5.2 Shorter wait after the driver stops talking — `SpeechListener`
 
-- Silence needed to end the question: **0.7 s** if the live transcript looks complete, **1.4 s** if it ends in a
+- Silence needed to end the question: **0.8 s** if the live transcript looks complete, **1.4 s** if it ends in a
   word that means more is coming ("and", "but", "so", "the", "um", "aur", "ki", "toh", "matlab", …) or is under
   two words.
-- Tested in the car before it becomes the default; a setting keeps the old fixed 1.4 s.
+- On by default; the setting "Answer sooner when you've finished" turns it off (back to a fixed 1.4 s) if it cuts
+  the driver off in the car.
 
 ### 5.3 `notice` replies
 
@@ -135,6 +136,13 @@ The turn should end quickly; the work carries on.
 
 - Barge-in: listen for the wake word while Litos is speaking (needs echo cancellation over HFP; test in the car).
 - The 3-minute give-up stays, but with background jobs it should no longer be hit.
+
+### 5.5 Built in the iPhone app (2026-12-17)
+
+§5.1–5.3 are built and covered by `swift test` (65 tests; `Tests/ConversationFeelTests.swift` is new):
+`DriveSettings.fillerAfter` (1.2 s) and `stillWorkingEvery` (now 8 s, every second gap spoken), `SpokenLines.fillers`,
+`hindiFillers`, `stillOnIt`, `hindiStillOnIt`, `EndOfSpeech`, and `VoiceReplyTypes.notice`. Not yet tried in the car.
+The phone's own lines show on the home screen as notices, not as Litos's answers.
 
 ## 6. Protocol addition (both sides)
 

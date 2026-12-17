@@ -125,15 +125,14 @@ final class SpeechListener: @unchecked Sendable {
         case failed(Error, spoke: Bool)
     }
 
-    /// How long a pause ends the question.
-    static let endSilence: TimeInterval = 1.4
+    // How long a pause ends the question: EndOfSpeech (0.8 s after a finished-looking sentence, else 1.4 s).
     /// A hard stop for one question.
     static let longest: TimeInterval = 30
 
     private let lock = NSLock()
 
     /// Listens once. Returns `.nothing` if nobody started speaking within `startTimeout`.
-    func listen(mic: MicEngine, language: String, onDevice: Bool, startTimeout: Duration) async throws -> Outcome {
+    func listen(mic: MicEngine, language: String, onDevice: Bool, quickEnd: Bool, startTimeout: Duration) async throws -> Outcome {
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: language)), recognizer.isAvailable else {
             return .failed(OrtError(message: "Speech recognition for \(language) isn't available right now."), spoke: false)
         }
@@ -189,7 +188,8 @@ final class SpeechListener: @unchecked Sendable {
                 let (heardAt, text) = lock.withLock { (lastHeardAt, latest) }
                 let now = Date()
                 if let heardAt {
-                    if now.timeIntervalSince(heardAt) >= Self.endSilence || now.timeIntervalSince(startedAt) >= Self.longest {
+                    let pause = EndOfSpeech.pause(after: text ?? "", quickEnabled: quickEnd)
+                    if now.timeIntervalSince(heardAt) >= pause || now.timeIntervalSince(startedAt) >= Self.longest {
                         mic.setConsumer(nil)
                         request.endAudio()
                         // The final result normally follows within a moment; don't wait long for it.

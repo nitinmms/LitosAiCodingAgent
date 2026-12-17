@@ -34,6 +34,7 @@
 		C5E15FE3D454E437D6F01C32 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7768CB857540C1D317A7A03 /* SettingsView.swift */; };
 		CD769EA0D40065D174D3FA37 /* AudioRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = A88FA1D998E804D324A7FD83 /* AudioRoute.swift */; };
 		D13EBD5478ED0F7324434919 /* CoreML.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 081A80DDDAEB17291F81764C /* CoreML.framework */; };
+		D279F0F58CCAE90C0084A346 /* ConversationFeelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8560D14F3DFEED9DD50CF6B6 /* ConversationFeelTests.swift */; };
 		DC30581DD01776D9D88E9DB1 /* melspectrogram.onnx in Resources */ = {isa = PBXBuildFile; fileRef = 19610EF02C483EE193EFD412 /* melspectrogram.onnx */; };
 		E2A606DAA54621A624402E80 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 91E084A34491297F2E76F79B /* Assets.xcassets */; };
 		E5E819DB94EC881418E12F89 /* FilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AE43FF69838A1445A00E8A3 /* FilesView.swift */; };
@@ -67,6 +68,7 @@
 		68F586795A85F95B78CACC83 /* Watchers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Watchers.swift; sourceTree = "<group>"; };
 		6AE43FF69838A1445A00E8A3 /* FilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesView.swift; sourceTree = "<group>"; };
 		70867B310553EEDAD40EFF7D /* LitosVoiceDriveTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = LitosVoiceDriveTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		8560D14F3DFEED9DD50CF6B6 /* ConversationFeelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationFeelTests.swift; sourceTree = "<group>"; };
 		91E084A34491297F2E76F79B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		93F494D7E8019EB445AF0666 /* LitosVoiceDrive.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LitosVoiceDrive.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		95FE5502BDB767EC8F67D0F9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -227,6 +229,7 @@
 		C047446FC08CDD794C233FF1 /* Tests */ = {
 			isa = PBXGroup;
 			children = (
+				8560D14F3DFEED9DD50CF6B6 /* ConversationFeelTests.swift */,
 				BDB5C3B3838B41F5877848C7 /* DriveSessionTests.swift */,
 				133BE354908FBAD3D8E9D738 /* Fakes.swift */,
 				428242EAC7C574F9BA9D2AD0 /* LinkAndWakeWordTests.swift */,
@@ -387,6 +390,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D279F0F58CCAE90C0084A346 /* ConversationFeelTests.swift in Sources */,
 				6E3852EB6C4042A52C5411B3 /* DriveSessionTests.swift in Sources */,
 				6F50570836197C85B590F44A /* Fakes.swift in Sources */,
 				4E5BDFC9A837630B6E26CA81 /* LinkAndWakeWordTests.swift in Sources */,

@@ -83,6 +83,9 @@ enum VoiceReplyTypes {
     static let error = "error"
     /// A file to download and keep. Not part of any turn.
     static let file = "file"
+    /// A line to speak at the next quiet moment, not part of any turn: a background job finished or failed
+    /// (docs/ReadMe_VoiceDriveConversation.md §6). Its turnId is `notice-{id}`.
+    static let notice = "notice"
 }
 
 /// What the pairing QR code on Litos.Api's Voice page carries to the phone.

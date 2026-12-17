@@ -17,6 +17,8 @@ struct VoiceSettings: Codable, Equatable {
     var onDeviceSpeech: Bool = true
     /// Take the steering-wheel buttons (iOS only sends them to the app playing audio; music on the phone pauses).
     var steeringWheelButtons: Bool = false
+    /// End the question after a shorter pause when the sentence sounds finished (0.8 s instead of 1.4 s).
+    var quickEndOfSpeech: Bool = true
 
     init() {}
 
@@ -31,6 +33,7 @@ struct VoiceSettings: Codable, Equatable {
         onlyInCar = try c.decodeIfPresent(Bool.self, forKey: .onlyInCar) ?? d.onlyInCar
         onDeviceSpeech = try c.decodeIfPresent(Bool.self, forKey: .onDeviceSpeech) ?? d.onDeviceSpeech
         steeringWheelButtons = try c.decodeIfPresent(Bool.self, forKey: .steeringWheelButtons) ?? d.steeringWheelButtons
+        quickEndOfSpeech = try c.decodeIfPresent(Bool.self, forKey: .quickEndOfSpeech) ?? d.quickEndOfSpeech
     }
 
     var driveSettings: DriveSettings {
