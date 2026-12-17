@@ -111,7 +111,7 @@ The turn should end quickly; the work carries on.
   If the last answer was in Devanagari, a Hindi line instead ("एक सेकंड।"), which the Hindi voice speaks
   (418f684's `Speaker.spokenLanguage`).
 - **No silent gaps.** After that, if nothing has come for **8 s**, a soft tone; every second gap, a short spoken
-  line ("Still on it.", "Nearly there.") instead. Any reply from the PC resets the clock, so the PC's own
+  line ("Still on it.", "Still working on it.", "Bear with me.") instead; not "Nearly there", which the phone can't know. Any reply from the PC resets the clock, so the PC's own
   progress lines (§13.6a) take priority and the phone stays quiet while they're coming.
 - **Don't talk over the answer.** A filler that has started is finished, then the answer plays; fillers never
   start once the first `say` has arrived.
@@ -132,9 +132,18 @@ The turn should end quickly; the work carries on.
 - Shown in the conversation on the home screen.
 - Older app builds ignore it (they log "no longer waiting for that turn"), so nothing breaks either way.
 
-### 5.4 Later
+### 5.4 Barge-in (iPhone: built 2026-12-17; Android: not yet)
 
-- Barge-in: listen for the wake word while Litos is speaking (needs echo cancellation over HFP; test in the car).
+- While a turn runs (Litos working or talking), the phone listens for the wake word on the car's microphone. "Hey
+  Jarvis" stops Litos mid-word, sends `cancel` to the PC without waiting for it, and listens for the next question at
+  once (no "Yes?": the driver is usually already talking).
+- The threshold is the wake-word setting plus 0.15 (at most 0.9), so Litos's own voice coming back through the car's
+  mic doesn't set it off. The hands-free link's voice-chat mode cancels most of that echo; Litos never says
+  "Hey Jarvis" itself. **Needs a car test**: if it never fires over the car's speakers, lower the margin; if it fires
+  on its own, raise it.
+- "Stop", "never mind", "that's enough", "bas", "ruko", "rehne do" (and the Devanagari forms) on their own are never
+  sent to Litos: the phone says "Okay." and goes back to waiting. This works for any follow-up, not only after a barge-in.
+- Setting: "Interrupt by saying "Hey Jarvis"" (on by default). Tests: `Tests/BargeInTests.swift`.
 - The 3-minute give-up stays, but with background jobs it should no longer be hit.
 
 ### 5.5 Built in the iPhone app (2026-12-17)
@@ -181,6 +190,6 @@ mirrors it in `VoiceProtocol.swift`.
 |---|---|---|
 | 1 | §4.1 sentence splitting, §4.2 prompt | §5.1 filler and spoken progress, §5.2 shorter wait, §5.3 `notice` |
 | 2 | §4.3 background jobs + `notice`, §4.4 fast model | Android app: same as step 1 |
-| 3 | — | §5.4 barge-in trial |
+| 3 | — | §5.4 barge-in: iPhone built; Android next |
 
 The phone work in step 1 doesn't depend on the PC changes; each side can be tested alone, then together in the car.

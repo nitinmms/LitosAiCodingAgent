@@ -249,6 +249,10 @@ final class DriveSession: @unchecked Sendable {
             try await speak(SpokenLines.didNotCatch)
             return
         }
+        if StopPhrase.matches(question) {
+            try await notice(SpokenLines.okay)
+            return
+        }
 
         while true {
             let outcome = try await runTurn(question)
@@ -263,6 +267,11 @@ final class DriveSession: @unchecked Sendable {
             }
             setState(.listening)
             guard let next = try await listenInCar(window), !isBlank(next) else { break }
+            if StopPhrase.matches(next) {
+                // "Stop" / "never mind" after an answer or a barge-in: end the conversation, don't ask Litos.
+                try await notice(SpokenLines.okay)
+                break
+            }
             question = next
         }
     }
@@ -294,15 +303,44 @@ final class DriveSession: @unchecked Sendable {
         raise(.you, text)
         let task = Task<TurnOutcome, Error> { try await self.turnBody(text, turnId: turnId, inbox: inbox) }
         lock.withLock { turnTask = task }
+
+        // Barge-in (§5.4): the wake word during the turn cuts Litos off, as the Talk button does.
+        let bargedIn = Signal()
+        let barge = Task { [io, log] in
+            do {
+                try await io.waitForBargeIn()
+                log("Wake word while Litos was talking: interrupting.")
+                bargedIn.fire()
+                task.cancel()
+            } catch {}
+        }
+
+        let result: Result<TurnOutcome, Error>
         do {
-            return try await withTaskCancellationHandler {
+            result = .success(try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
                 task.cancel()
-            }
+            })
         } catch {
+            result = .failure(error)
+        }
+        // Give the microphone back before anything listens again.
+        barge.cancel()
+        await barge.value
+
+        switch result {
+        case .success(let outcome):
+            return outcome
+        case .failure(let error):
             let stopping = lock.withLock { driveStopping }
             if task.isCancelled && !Task.isCancelled {
+                if bargedIn.isFired {
+                    // The driver is already saying the next thing: listen at once, tell the PC on the side.
+                    raise(.notice, SpokenLines.interrupted)
+                    sendCancelInBackground(turnId)
+                    return .interrupted
+                }
                 // The button: stop talking, tell the PC to stop too, then listen.
                 raise(.notice, "Stopped.")
                 await sendCancelOutsideThisTask(turnId)
@@ -446,6 +484,11 @@ final class DriveSession: @unchecked Sendable {
                 try await Task.sleep(for: settings.sendRetryDelay)
             }
         }
+    }
+
+    /// Sends the cancel without waiting for it, so listening for the driver's next words starts at once.
+    private func sendCancelInBackground(_ turnId: String) {
+        Task { await self.sendCancelOutsideThisTask(turnId) }
     }
 
     /// Sends the cancel from a task of its own, so it goes out even though the caller's task was just cancelled.

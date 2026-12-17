@@ -59,6 +59,10 @@ struct SettingsView: View {
                     sub: "Sends your question after a short pause (0.8 s) when the sentence sounds finished, and waits the full 1.4 s after words like \"and\" or \"um\". Turn off if it cuts you off.") {
                     Toggle("", isOn: Binding(get: { s.quickEndOfSpeech }, set: { v in update { $0.quickEndOfSpeech = v } })).labelsHidden().tint(Theme.amber)
                 }
+                Row(label: "Interrupt by saying \"Hey Jarvis\"",
+                    sub: "While Litos is talking or working, the wake word cuts it off and it listens to you. Say \"stop\" or \"never mind\" to end there.") {
+                    Toggle("", isOn: Binding(get: { s.interruptByVoice }, set: { v in update { $0.interruptByVoice = v } })).labelsHidden().tint(Theme.amber)
+                }
                 Row(label: "Steering-wheel buttons",
                     sub: "Next/Previous on the wheel act as Talk and Interrupt. iOS only sends them to the app playing audio, so music playing from this phone pauses during a drive. Takes effect at the next Start.") {
                     Toggle("", isOn: Binding(get: { s.steeringWheelButtons }, set: { v in update { $0.steeringWheelButtons = v } })).labelsHidden().tint(Theme.amber)

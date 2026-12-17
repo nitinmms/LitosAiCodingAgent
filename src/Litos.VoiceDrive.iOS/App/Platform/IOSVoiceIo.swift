@@ -138,4 +138,21 @@ final class IOSVoiceIo: VoiceIo, @unchecked Sendable {
     }
 
     func playTone(_ tone: DriveTone) { tones.play(tone) }
+
+    // ---------- barge-in ----------
+
+    /// The wake word while Litos is talking or working (docs/ReadMe_VoiceDriveConversation.md §5.4). The car's
+    /// hands-free link is in voice-chat mode, which cancels most of Litos's own voice from the microphone, and Litos
+    /// never says "Hey Jarvis" itself; a slightly higher threshold than usual keeps its echo from setting it off.
+    func waitForBargeIn() async throws {
+        let current = settings()
+        guard current.interruptByVoice else {
+            try await Signal().wait() // off: wait until the turn is over
+            return
+        }
+        let threshold = min(current.wakeThreshold + Self.bargeInMargin, 0.9)
+        try await WakeListener(detector: detector, threshold: threshold, log: log).waitForWakeWord(mic: mic)
+    }
+
+    private static let bargeInMargin: Float = 0.15
 }

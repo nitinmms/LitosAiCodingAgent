@@ -62,6 +62,7 @@ final class FakePhoneQueue: PhoneQueue, @unchecked Sendable {
 /// Scripted ears and mouth. Everything said and done is recorded in `script`, in order.
 final class FakeVoiceIo: VoiceIo, @unchecked Sendable {
     private let wakeWords = Inbox<Bool>()
+    private let bargeIns = Inbox<Bool>()
     private let lock = NSLock()
     private var utterances: [String?] = []
     private var _script: [String] = []
@@ -89,6 +90,9 @@ final class FakeVoiceIo: VoiceIo, @unchecked Sendable {
 
     func sayWakeWord() { wakeWords.post(true) }
 
+    /// The wake word while a turn is running (barge-in).
+    func sayWakeWordWhileLitosTalks() { bargeIns.post(true) }
+
     /// What the next listen calls hear, in order; nil = silence. With none queued, it hears silence.
     func willHear(_ heard: String?...) { lock.withLock { utterances.append(contentsOf: heard) } }
 
@@ -115,6 +119,12 @@ final class FakeVoiceIo: VoiceIo, @unchecked Sendable {
         record("listen \(from.rawValue): (silence)")
         try await Task.sleep(for: startTimeout)
         return nil
+    }
+
+    func waitForBargeIn() async throws {
+        _ = try await bargeIns.next()
+        try Task.checkCancellation()
+        record("barge-in")
     }
 
     func speak(_ text: String) async throws {

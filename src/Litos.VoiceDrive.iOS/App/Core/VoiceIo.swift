@@ -20,6 +20,11 @@ protocol VoiceIo: AnyObject {
     func releaseCarAudio()
 
     func playTone(_ tone: DriveTone)
+
+    /// Barge-in (docs/ReadMe_VoiceDriveConversation.md §5.4): listens for the wake word while a turn is running, Litos
+    /// talking or working, and returns when the driver says it. Never returns (until cancelled) where that is off or
+    /// impossible. Takes the microphone only while it runs.
+    func waitForBargeIn() async throws
 }
 
 enum ListenFrom: String {
@@ -93,6 +98,11 @@ enum SpokenLines {
     static let stillTrying = "Still trying to reach your computer."
     static let notAnswering = "Your computer at home isn't answering."
     static let takingAWhile = "This is taking a while. I'll keep going; ask me later."
+    /// Said when the driver ends the conversation with "stop" or "never mind".
+    static let okay = "Okay."
+    /// Shown when the driver cut Litos off with the wake word.
+    static let interrupted = "Interrupted."
+
     /// Said by the phone itself when the PC has nothing to say yet, taking turns. Hindi ones after a Hindi exchange.
     static let fillers = ["One moment.", "Let me check.", "Sure, give me a second."]
     static let hindiFillers = ["एक सेकंड।", "अभी देखता हूँ।", "हाँ, एक मिनट।"]
@@ -152,6 +162,26 @@ enum EndOfSpeech {
             .filter { !$0.isEmpty }
         guard words.count >= 2, let last = words.last else { return full }
         return moreComing.contains(last) ? full : quick
+    }
+}
+
+/// "Stop", "never mind", "bas", "ruko" on their own: the driver wants Litos to stop, not to be asked something.
+/// Never sent to Litos as a question (§5.4).
+enum StopPhrase {
+    private static let phrases: Set<String> = [
+        "stop", "stop it", "stop talking", "cancel", "cancel that", "never mind", "nevermind", "forget it", "that's enough",
+        "enough", "shut up", "quiet", "be quiet", "okay stop", "ok stop", "no stop", "thank you", "thanks", "that's all",
+        "bas", "bas karo", "ruko", "ruk jao", "rehne do", "chhodo", "chodo", "chup", "theek hai bas",
+        "बस", "बस करो", "रुको", "रुक जाओ", "रहने दो", "छोड़ो", "चुप",
+    ]
+
+    static func matches(_ heard: String) -> Bool {
+        let cleaned = heard.lowercased()
+            .components(separatedBy: CharacterSet.punctuationCharacters.union(CharacterSet(charactersIn: "।॥")).subtracting(CharacterSet(charactersIn: "'")))
+            .joined()
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        return phrases.contains(cleaned)
     }
 }
 

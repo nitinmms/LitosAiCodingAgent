@@ -19,6 +19,8 @@ struct VoiceSettings: Codable, Equatable {
     var steeringWheelButtons: Bool = false
     /// End the question after a shorter pause when the sentence sounds finished (0.8 s instead of 1.4 s).
     var quickEndOfSpeech: Bool = true
+    /// Say "Hey Jarvis" while Litos is talking to cut it off (barge-in).
+    var interruptByVoice: Bool = true
 
     init() {}
 
@@ -34,6 +36,7 @@ struct VoiceSettings: Codable, Equatable {
         onDeviceSpeech = try c.decodeIfPresent(Bool.self, forKey: .onDeviceSpeech) ?? d.onDeviceSpeech
         steeringWheelButtons = try c.decodeIfPresent(Bool.self, forKey: .steeringWheelButtons) ?? d.steeringWheelButtons
         quickEndOfSpeech = try c.decodeIfPresent(Bool.self, forKey: .quickEndOfSpeech) ?? d.quickEndOfSpeech
+        interruptByVoice = try c.decodeIfPresent(Bool.self, forKey: .interruptByVoice) ?? d.interruptByVoice
     }
 
     var driveSettings: DriveSettings {
