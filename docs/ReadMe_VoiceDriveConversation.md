@@ -208,7 +208,9 @@ was logged) and went back to waiting. The Simulator's log shows why: iOS sends r
 whenever it thinks the language model is installed, even when the app doesn't require on-device, and the Simulator's
 en-IN model is only a placeholder (its `AssetData` holds just `Restore`; `mini.json` is missing). The model was
 reinstalled at 13:42–13:43 and 17:17–17:18, matching the two broken stretches; in between, Apple's servers were used and
-worked. A real iPhone downloads the full model.
+worked. A real iPhone downloads the full model. Moving the placeholder aside puts the Simulator back on Apple's servers,
+but its asset updates bring it back (18:16 the same evening), so `src/Litos.VoiceDrive.iOS/scripts/keep-simulator-speech-online.sh`
+keeps moving it aside while testing on the Simulator.
 
 **Fixed in both apps:**
 1. **Recognition that can't start is reported**, not passed off as "didn't catch that". `listen` throws
