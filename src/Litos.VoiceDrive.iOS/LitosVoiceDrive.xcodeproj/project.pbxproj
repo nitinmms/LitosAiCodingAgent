@@ -1,0 +1,647 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		03596CFED917E6ADBC5DBE4C /* Listeners.swift in Sources */ = {isa = PBXBuildFile; fileRef = 088FA93987E5489730166157 /* Listeners.swift */; };
+		0981F5D3C5EBC7A57A88B748 /* Watchers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68F586795A85F95B78CACC83 /* Watchers.swift */; };
+		0A1B5970EB38850624A9FE32 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9C0F7BC61538680E7899204 /* Theme.swift */; };
+		0A5CAAB10C0EFF3104D094A8 /* PhoneFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F60EC3562BE4C9073F9418E /* PhoneFiles.swift */; };
+		139C6154D2229310DAC94342 /* IOSVoiceIo.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4040C7AF805476894A20CF1 /* IOSVoiceIo.swift */; };
+		144C320CEE2292D6BD656098 /* DriveSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = E480B3A960345601356A6E21 /* DriveSession.swift */; };
+		15771BB6A298F5DA830D83EE /* AsyncTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0595F3A798CDDACDE077E2DD /* AsyncTools.swift */; };
+		2C11E2AA0F1859B918E3B88E /* WakeWordDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = C067B257D893026BCE63B034 /* WakeWordDetector.swift */; };
+		2DB8A6D128D7A2EC5DE9E3BF /* SqsPhoneQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE9E7E511441E390E7730E72 /* SqsPhoneQueue.swift */; };
+		3B6394D3740ADC89F5DAF0A4 /* turn-left.wav in Resources */ = {isa = PBXBuildFile; fileRef = 3F98239B7D6A53D94A1B919A /* turn-left.wav */; };
+		3CFFF7D0725FC774CAD01650 /* hey-jarvis.wav in Resources */ = {isa = PBXBuildFile; fileRef = 9984C7B62289AA567B08C06C /* hey-jarvis.wav */; };
+		4E5BDFC9A837630B6E26CA81 /* LinkAndWakeWordTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 428242EAC7C574F9BA9D2AD0 /* LinkAndWakeWordTests.swift */; };
+		56C9440DEF9FF1789819DE2B /* DriveHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3502813A37AA55029660CA16 /* DriveHost.swift */; };
+		58B3ED21958B02C82497B140 /* embedding_model.onnx in Resources */ = {isa = PBXBuildFile; fileRef = 1DF1A71A8B6122395A0ACE49 /* embedding_model.onnx */; };
+		6E3852EB6C4042A52C5411B3 /* DriveSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDB5C3B3838B41F5877848C7 /* DriveSessionTests.swift */; };
+		6F50570836197C85B590F44A /* Fakes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 133BE354908FBAD3D8E9D738 /* Fakes.swift */; };
+		791F419494BA2B6B021BF1F8 /* LitosVoiceDriveApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9781FA4660E11064E160B2F0 /* LitosVoiceDriveApp.swift */; };
+		A738345D9787BF86E5E8F666 /* VoiceIo.swift in Sources */ = {isa = PBXBuildFile; fileRef = B70CC65C11A1BFBC008CF538 /* VoiceIo.swift */; };
+		B0F6924070E47386A811BE4C /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E809C8358026B9C046918E28 /* HomeView.swift */; };
+		B5AD41BB34F6440C15D741D7 /* onnxruntime.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = CB36AACC774B223BFBB6007A /* onnxruntime.xcframework */; };
+		B8246EC506766AD76ACB16CA /* VoiceProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B459B332ED20FF6356A3E63A /* VoiceProtocol.swift */; };
+		B9FDA23676E7A36589B0CFDD /* PairView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F741B9A5A372F2C67F42299C /* PairView.swift */; };
+		C07DE358C97A6D33CB5CF2DC /* hey_jarvis_v0.1.onnx in Resources */ = {isa = PBXBuildFile; fileRef = D433966CC1330EDF41662166 /* hey_jarvis_v0.1.onnx */; };
+		C1FC01A01A4CBAE157E6119E /* PhonePairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00931F87E907A30BD4CE8F94 /* PhonePairing.swift */; };
+		C5E15FE3D454E437D6F01C32 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7768CB857540C1D317A7A03 /* SettingsView.swift */; };
+		CD769EA0D40065D174D3FA37 /* AudioRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = A88FA1D998E804D324A7FD83 /* AudioRoute.swift */; };
+		D13EBD5478ED0F7324434919 /* CoreML.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 081A80DDDAEB17291F81764C /* CoreML.framework */; };
+		DC30581DD01776D9D88E9DB1 /* melspectrogram.onnx in Resources */ = {isa = PBXBuildFile; fileRef = 19610EF02C483EE193EFD412 /* melspectrogram.onnx */; };
+		E2A606DAA54621A624402E80 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 91E084A34491297F2E76F79B /* Assets.xcassets */; };
+		E5E819DB94EC881418E12F89 /* FilesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6AE43FF69838A1445A00E8A3 /* FilesView.swift */; };
+		EA6B07139E3D4E5CFFF0D29C /* Stores.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBAC4853FB27EDCDA26EC4DA /* Stores.swift */; };
+		FA900656FA1029FF63DE5AD2 /* libc++.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 607EB36627C17392A8E6E1F6 /* libc++.tbd */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		474B54B29869AB75CDA389BA /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B9699946F5C4C7E22DFC4DA1 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AA4A90AB067D83D026E6E02D;
+			remoteInfo = LitosVoiceDrive;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		00931F87E907A30BD4CE8F94 /* PhonePairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhonePairing.swift; sourceTree = "<group>"; };
+		0595F3A798CDDACDE077E2DD /* AsyncTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AsyncTools.swift; sourceTree = "<group>"; };
+		081A80DDDAEB17291F81764C /* CoreML.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreML.framework; path = System/Library/Frameworks/CoreML.framework; sourceTree = SDKROOT; };
+		088FA93987E5489730166157 /* Listeners.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Listeners.swift; sourceTree = "<group>"; };
+		0F60EC3562BE4C9073F9418E /* PhoneFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneFiles.swift; sourceTree = "<group>"; };
+		133BE354908FBAD3D8E9D738 /* Fakes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fakes.swift; sourceTree = "<group>"; };
+		19610EF02C483EE193EFD412 /* melspectrogram.onnx */ = {isa = PBXFileReference; path = melspectrogram.onnx; sourceTree = "<group>"; };
+		1DF1A71A8B6122395A0ACE49 /* embedding_model.onnx */ = {isa = PBXFileReference; path = embedding_model.onnx; sourceTree = "<group>"; };
+		3502813A37AA55029660CA16 /* DriveHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveHost.swift; sourceTree = "<group>"; };
+		3F98239B7D6A53D94A1B919A /* turn-left.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "turn-left.wav"; sourceTree = "<group>"; };
+		428242EAC7C574F9BA9D2AD0 /* LinkAndWakeWordTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkAndWakeWordTests.swift; sourceTree = "<group>"; };
+		607EB36627C17392A8E6E1F6 /* libc++.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = "libc++.tbd"; path = "usr/lib/libc++.tbd"; sourceTree = SDKROOT; };
+		68F586795A85F95B78CACC83 /* Watchers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Watchers.swift; sourceTree = "<group>"; };
+		6AE43FF69838A1445A00E8A3 /* FilesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilesView.swift; sourceTree = "<group>"; };
+		70867B310553EEDAD40EFF7D /* LitosVoiceDriveTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = LitosVoiceDriveTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		91E084A34491297F2E76F79B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		93F494D7E8019EB445AF0666 /* LitosVoiceDrive.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LitosVoiceDrive.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		95FE5502BDB767EC8F67D0F9 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		9781FA4660E11064E160B2F0 /* LitosVoiceDriveApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LitosVoiceDriveApp.swift; sourceTree = "<group>"; };
+		9984C7B62289AA567B08C06C /* hey-jarvis.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = "hey-jarvis.wav"; sourceTree = "<group>"; };
+		A88FA1D998E804D324A7FD83 /* AudioRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioRoute.swift; sourceTree = "<group>"; };
+		B4040C7AF805476894A20CF1 /* IOSVoiceIo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSVoiceIo.swift; sourceTree = "<group>"; };
+		B459B332ED20FF6356A3E63A /* VoiceProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceProtocol.swift; sourceTree = "<group>"; };
+		B70CC65C11A1BFBC008CF538 /* VoiceIo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceIo.swift; sourceTree = "<group>"; };
+		BDB5C3B3838B41F5877848C7 /* DriveSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveSessionTests.swift; sourceTree = "<group>"; };
+		C067B257D893026BCE63B034 /* WakeWordDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakeWordDetector.swift; sourceTree = "<group>"; };
+		CB36AACC774B223BFBB6007A /* onnxruntime.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = onnxruntime.xcframework; path = Vendor/onnxruntime.xcframework; sourceTree = "<group>"; };
+		CBAC4853FB27EDCDA26EC4DA /* Stores.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Stores.swift; sourceTree = "<group>"; };
+		D433966CC1330EDF41662166 /* hey_jarvis_v0.1.onnx */ = {isa = PBXFileReference; path = hey_jarvis_v0.1.onnx; sourceTree = "<group>"; };
+		D7768CB857540C1D317A7A03 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		D9C0F7BC61538680E7899204 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		DE9E7E511441E390E7730E72 /* SqsPhoneQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SqsPhoneQueue.swift; sourceTree = "<group>"; };
+		E480B3A960345601356A6E21 /* DriveSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DriveSession.swift; sourceTree = "<group>"; };
+		E809C8358026B9C046918E28 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		F741B9A5A372F2C67F42299C /* PairView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairView.swift; sourceTree = "<group>"; };
+		FBAC7A38DD64EB82FAA88229 /* LitosVoiceDrive-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "LitosVoiceDrive-Bridging-Header.h"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		766AE5085E9CBBE5E3E5B3E7 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B5AD41BB34F6440C15D741D7 /* onnxruntime.xcframework in Frameworks */,
+				D13EBD5478ED0F7324434919 /* CoreML.framework in Frameworks */,
+				FA900656FA1029FF63DE5AD2 /* libc++.tbd in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0CCA09DFBC141A0C908D00E8 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				6AE43FF69838A1445A00E8A3 /* FilesView.swift */,
+				E809C8358026B9C046918E28 /* HomeView.swift */,
+				F741B9A5A372F2C67F42299C /* PairView.swift */,
+				D7768CB857540C1D317A7A03 /* SettingsView.swift */,
+				D9C0F7BC61538680E7899204 /* Theme.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		11CE9B4ED07A5360D307E148 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				B0E4CD6A462222F21D2DC556 /* Models */,
+			);
+			name = Models;
+			sourceTree = "<group>";
+		};
+		34C6E40C2CC1E874A4AC0A2F /* App */ = {
+			isa = PBXGroup;
+			children = (
+				95FE5502BDB767EC8F67D0F9 /* Info.plist */,
+				9781FA4660E11064E160B2F0 /* LitosVoiceDriveApp.swift */,
+				865333A208DD0C800A4A5671 /* Core */,
+				56C5108E8817CF3DCCBBB1DB /* Platform */,
+				51A8B611C407E47F84821668 /* Resources */,
+				5E030398AE0169BE917CB162 /* Services */,
+				0CCA09DFBC141A0C908D00E8 /* Views */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		51A8B611C407E47F84821668 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				91E084A34491297F2E76F79B /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		56C5108E8817CF3DCCBBB1DB /* Platform */ = {
+			isa = PBXGroup;
+			children = (
+				A88FA1D998E804D324A7FD83 /* AudioRoute.swift */,
+				B4040C7AF805476894A20CF1 /* IOSVoiceIo.swift */,
+				088FA93987E5489730166157 /* Listeners.swift */,
+				68F586795A85F95B78CACC83 /* Watchers.swift */,
+			);
+			path = Platform;
+			sourceTree = "<group>";
+		};
+		5E030398AE0169BE917CB162 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				3502813A37AA55029660CA16 /* DriveHost.swift */,
+				0F60EC3562BE4C9073F9418E /* PhoneFiles.swift */,
+				CBAC4853FB27EDCDA26EC4DA /* Stores.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		865333A208DD0C800A4A5671 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				0595F3A798CDDACDE077E2DD /* AsyncTools.swift */,
+				E480B3A960345601356A6E21 /* DriveSession.swift */,
+				FBAC7A38DD64EB82FAA88229 /* LitosVoiceDrive-Bridging-Header.h */,
+				00931F87E907A30BD4CE8F94 /* PhonePairing.swift */,
+				DE9E7E511441E390E7730E72 /* SqsPhoneQueue.swift */,
+				B70CC65C11A1BFBC008CF538 /* VoiceIo.swift */,
+				B459B332ED20FF6356A3E63A /* VoiceProtocol.swift */,
+				C067B257D893026BCE63B034 /* WakeWordDetector.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		9A1E21E1A4F41E0C97604817 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				93F494D7E8019EB445AF0666 /* LitosVoiceDrive.app */,
+				70867B310553EEDAD40EFF7D /* LitosVoiceDriveTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		ACE3C6777DC6C9D1FB82E7F7 = {
+			isa = PBXGroup;
+			children = (
+				34C6E40C2CC1E874A4AC0A2F /* App */,
+				11CE9B4ED07A5360D307E148 /* Models */,
+				D62C6CE0B21077265BAF08CB /* TestAudio */,
+				C047446FC08CDD794C233FF1 /* Tests */,
+				C1286CE9E4970B4A97D3068C /* Frameworks */,
+				9A1E21E1A4F41E0C97604817 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		B0E4CD6A462222F21D2DC556 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				1DF1A71A8B6122395A0ACE49 /* embedding_model.onnx */,
+				D433966CC1330EDF41662166 /* hey_jarvis_v0.1.onnx */,
+				19610EF02C483EE193EFD412 /* melspectrogram.onnx */,
+			);
+			name = Models;
+			path = ../Litos.VoiceDrive.Core/Models;
+			sourceTree = "<group>";
+		};
+		B3A04E10886986E762F73E6D /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				9984C7B62289AA567B08C06C /* hey-jarvis.wav */,
+				3F98239B7D6A53D94A1B919A /* turn-left.wav */,
+			);
+			name = Audio;
+			path = ../../tests/Litos.VoiceDrive.Core.Tests/Audio;
+			sourceTree = "<group>";
+		};
+		C047446FC08CDD794C233FF1 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				BDB5C3B3838B41F5877848C7 /* DriveSessionTests.swift */,
+				133BE354908FBAD3D8E9D738 /* Fakes.swift */,
+				428242EAC7C574F9BA9D2AD0 /* LinkAndWakeWordTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		C1286CE9E4970B4A97D3068C /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				081A80DDDAEB17291F81764C /* CoreML.framework */,
+				607EB36627C17392A8E6E1F6 /* libc++.tbd */,
+				CB36AACC774B223BFBB6007A /* onnxruntime.xcframework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		D62C6CE0B21077265BAF08CB /* TestAudio */ = {
+			isa = PBXGroup;
+			children = (
+				B3A04E10886986E762F73E6D /* Audio */,
+			);
+			name = TestAudio;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AA4A90AB067D83D026E6E02D /* LitosVoiceDrive */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C61A15B87D705E1778B12CAA /* Build configuration list for PBXNativeTarget "LitosVoiceDrive" */;
+			buildPhases = (
+				B49B380A61E7B812CDD1C55F /* Sources */,
+				809AD924BC57E99296D7323F /* Resources */,
+				766AE5085E9CBBE5E3E5B3E7 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = LitosVoiceDrive;
+			packageProductDependencies = (
+			);
+			productName = LitosVoiceDrive;
+			productReference = 93F494D7E8019EB445AF0666 /* LitosVoiceDrive.app */;
+			productType = "com.apple.product-type.application";
+		};
+		D0D76B3CC22DA64AC3E5E93F /* LitosVoiceDriveTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C4283C70744BE2F3F125AC6B /* Build configuration list for PBXNativeTarget "LitosVoiceDriveTests" */;
+			buildPhases = (
+				EF7293FB28EF9C0AC58AB5DC /* Sources */,
+				FD96D1C5C3E7544E4B3A146A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				9D97126DAB5EA215B3FF7E15 /* PBXTargetDependency */,
+			);
+			name = LitosVoiceDriveTests;
+			packageProductDependencies = (
+			);
+			productName = LitosVoiceDriveTests;
+			productReference = 70867B310553EEDAD40EFF7D /* LitosVoiceDriveTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B9699946F5C4C7E22DFC4DA1 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					AA4A90AB067D83D026E6E02D = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+					D0D76B3CC22DA64AC3E5E93F = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = ECC412EFD856574CD526CB1A /* Build configuration list for PBXProject "LitosVoiceDrive" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = ACE3C6777DC6C9D1FB82E7F7;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 9A1E21E1A4F41E0C97604817 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AA4A90AB067D83D026E6E02D /* LitosVoiceDrive */,
+				D0D76B3CC22DA64AC3E5E93F /* LitosVoiceDriveTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		809AD924BC57E99296D7323F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E2A606DAA54621A624402E80 /* Assets.xcassets in Resources */,
+				58B3ED21958B02C82497B140 /* embedding_model.onnx in Resources */,
+				C07DE358C97A6D33CB5CF2DC /* hey_jarvis_v0.1.onnx in Resources */,
+				DC30581DD01776D9D88E9DB1 /* melspectrogram.onnx in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FD96D1C5C3E7544E4B3A146A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3CFFF7D0725FC774CAD01650 /* hey-jarvis.wav in Resources */,
+				3B6394D3740ADC89F5DAF0A4 /* turn-left.wav in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B49B380A61E7B812CDD1C55F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				15771BB6A298F5DA830D83EE /* AsyncTools.swift in Sources */,
+				CD769EA0D40065D174D3FA37 /* AudioRoute.swift in Sources */,
+				56C9440DEF9FF1789819DE2B /* DriveHost.swift in Sources */,
+				144C320CEE2292D6BD656098 /* DriveSession.swift in Sources */,
+				E5E819DB94EC881418E12F89 /* FilesView.swift in Sources */,
+				B0F6924070E47386A811BE4C /* HomeView.swift in Sources */,
+				139C6154D2229310DAC94342 /* IOSVoiceIo.swift in Sources */,
+				03596CFED917E6ADBC5DBE4C /* Listeners.swift in Sources */,
+				791F419494BA2B6B021BF1F8 /* LitosVoiceDriveApp.swift in Sources */,
+				B9FDA23676E7A36589B0CFDD /* PairView.swift in Sources */,
+				0A5CAAB10C0EFF3104D094A8 /* PhoneFiles.swift in Sources */,
+				C1FC01A01A4CBAE157E6119E /* PhonePairing.swift in Sources */,
+				C5E15FE3D454E437D6F01C32 /* SettingsView.swift in Sources */,
+				2DB8A6D128D7A2EC5DE9E3BF /* SqsPhoneQueue.swift in Sources */,
+				EA6B07139E3D4E5CFFF0D29C /* Stores.swift in Sources */,
+				0A1B5970EB38850624A9FE32 /* Theme.swift in Sources */,
+				A738345D9787BF86E5E8F666 /* VoiceIo.swift in Sources */,
+				B8246EC506766AD76ACB16CA /* VoiceProtocol.swift in Sources */,
+				2C11E2AA0F1859B918E3B88E /* WakeWordDetector.swift in Sources */,
+				0981F5D3C5EBC7A57A88B748 /* Watchers.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EF7293FB28EF9C0AC58AB5DC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6E3852EB6C4042A52C5411B3 /* DriveSessionTests.swift in Sources */,
+				6F50570836197C85B590F44A /* Fakes.swift in Sources */,
+				4E5BDFC9A837630B6E26CA81 /* LinkAndWakeWordTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		9D97126DAB5EA215B3FF7E15 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AA4A90AB067D83D026E6E02D /* LitosVoiceDrive */;
+			targetProxy = 474B54B29869AB75CDA389BA /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0EF41375243FC28CC875E2B6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.litos.voicedrive.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/LitosVoiceDrive.app/LitosVoiceDrive";
+			};
+			name = Release;
+		};
+		1C7AEBC70D5182E1CEFEE9F1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"Vendor\"",
+				);
+				INFOPLIST_FILE = App/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Voice Drive";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.litos.voicedrive;
+				PRODUCT_NAME = LitosVoiceDrive;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "App/Core/LitosVoiceDrive-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B2DF6FF82576B95BDEB1DECE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\"Vendor\"",
+				);
+				INFOPLIST_FILE = App/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Voice Drive";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.litos.voicedrive;
+				PRODUCT_NAME = LitosVoiceDrive;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = "App/Core/LitosVoiceDrive-Bridging-Header.h";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		DA29B8D91FE4FD650ED1CC2A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.litos.voicedrive.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/LitosVoiceDrive.app/LitosVoiceDrive";
+			};
+			name = Debug;
+		};
+		EE0D61311034C6B87C350F66 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		F49EAC426D05B734CF3D92CD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		C4283C70744BE2F3F125AC6B /* Build configuration list for PBXNativeTarget "LitosVoiceDriveTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DA29B8D91FE4FD650ED1CC2A /* Debug */,
+				0EF41375243FC28CC875E2B6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C61A15B87D705E1778B12CAA /* Build configuration list for PBXNativeTarget "LitosVoiceDrive" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1C7AEBC70D5182E1CEFEE9F1 /* Debug */,
+				B2DF6FF82576B95BDEB1DECE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		ECC412EFD856574CD526CB1A /* Build configuration list for PBXProject "LitosVoiceDrive" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EE0D61311034C6B87C350F66 /* Debug */,
+				F49EAC426D05B734CF3D92CD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B9699946F5C4C7E22DFC4DA1 /* Project object */;
+}
