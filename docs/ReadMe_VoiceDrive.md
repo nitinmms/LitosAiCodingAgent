@@ -486,6 +486,12 @@ ends. It needed Notification access, and in India Play Protect's extra fraud pro
 from installing. The user chose to leave music out. It was removed from the app; 36924b1 has the code if
 music is picked up again (likely as a separate app, so the car app never needs Notification access).
 
+### 13.8 Conversation feel (planned 2026-12-17)
+
+Long silences before answers, long jobs blocking the conversation, and Hindi answers arriving as one block.
+The plan, the research behind it and the split of work (Litos.Api by the user, phone apps by Claude) are in
+[ReadMe_VoiceDriveConversation.md](ReadMe_VoiceDriveConversation.md). It adds one reply type, `notice`.
+
 ## 14. Not in the MVP
 
 A trained "Litos" wake word (the MVP uses "Hey Jarvis"), interrupting Litos by voice (barge-in), Android Auto, spoken approvals for MCP tools, photos or files

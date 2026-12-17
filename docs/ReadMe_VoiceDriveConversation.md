@@ -1,0 +1,162 @@
+# Voice Drive — making it feel like a conversation
+
+**Status:** plan, 2026-12-17. Agreed split: **the user builds the Litos.Api side** (on the PC, in Docker);
+**Claude builds the phone side** (the iPhone app `src/Litos.VoiceDrive.iOS`, then the same in the Android app).
+**Builds on:** [ReadMe_VoiceDrive.md](ReadMe_VoiceDrive.md) (protocol §5, bridge §7, progress lines §13.6a) and
+commit 418f684 (Hinglish in Devanagari with the Hindi voice).
+
+## 1. The problem
+
+From the drive log of 2026-12-16/17:
+
+- **Long silences before the first word.** 6–11 s on ordinary questions, 26–40 s after a file job had run,
+  and up to 84 s for a full answer. All the phone does meanwhile is a tone, then another every 15 s.
+  The driver can't tell whether Litos heard them, is working, or is stuck.
+- **Long jobs block the conversation.** The phone gives up after 3 minutes, but the PC keeps going. Any new
+  question is steered into the running job (`StartOrSteerTurn`) instead of being answered.
+- **Hindi answers arrive as one block.** `SentenceChunker` ends a sentence only at `.`, `?`, `!` or a line break,
+  so a Devanagari answer, which ends sentences with `।`, isn't spoken until the whole answer is written.
+- **Answers are too long** to listen to while driving.
+- **Every turn waits 1.4 s of silence** after the driver stops talking, even when the sentence was clearly finished.
+
+## 2. What other voice AIs do
+
+| Practice | Who does it | What we take from it |
+|---|---|---|
+| First sound within about 1–1.5 s; past 2.75 s counts as late. People leave about 200 ms between turns. | [Twilio](https://www.twilio.com/en-us/blog/developers/best-practices/guide-core-latency-ai-voice-agents), [EVA-Bench](https://arxiv.org/pdf/2605.13841), [Stivers et al. via arXiv](https://arxiv.org/html/2404.16053v1) | Something audible within about 1.5 s of every question. |
+| Silence sounds like hesitation, not like thinking. | [Deepgram](https://deepgram.com/blog/voice-ai-latency-why-pauses-read-as-hesitation) | Never leave a gap with no sound. |
+| A short filler if the answer hasn't started after about 1.5 s, **once per turn**, without cancelling the real request. Too many fillers annoy. | [Agora](https://docs.agora.io/en/ai/build/shape-the-conversation/filler-words), [protoVoice on Vapi's pattern](https://protolabsai.github.io/protoVoice/explanation/natural-fillers.html), [Retell forum](https://community.retellai.com/t/too-much-backchanneling/1909) | The phone says "One moment" itself; no network needed. |
+| Slow tools run in the background; the agent says "I'm on it", keeps talking, gives updates, and reports when done. The user can ask what's running or cancel it. | [LiveKit async tools](https://docs.livekit.io/agents/logic/tools/async/), [LiveKit blog](https://livekit.com/blog/async-tools-voice-agents), [Pipecat](https://docs.pipecat.ai/guides/learn/function-calling) | Background jobs on the PC, announced on the phone when finished. |
+| Stream the first sentence to speech as soon as it's complete. | All of the above | Fix the `।` split and send stale text during streaming. |
+| Decide the user has finished from what they said, not only from silence. | [OpenAI semantic VAD](https://developers.openai.com/api/docs/guides/realtime-vad), [LiveKit turn detection](https://docs.livekit.io/agents/build/turn-detection), [Picovoice](https://picovoice.ai/guide/voice-agents/voice-ux-latency-turn-taking/) | Shorter silence when the sentence sounds complete. |
+| A fast model to talk, a slower one to work. | [RelayS2S](https://arxiv.org/html/2603.23346v1), [LiveKit](https://docs.livekit.io/agents/build/speech/) | Fast voice model; heavy work handed to the full agent. |
+| The user can interrupt by speaking (barge-in). | OpenAI Realtime, Gemini Live | Later: hard over car Bluetooth because of echo. |
+
+More reading: [HF latency playbook](https://huggingface.co/blog/dvalle08/voice-agent-latency-playbook),
+[AAIF on where voice agents fail](https://aaif.io/blog/where-voice-agents-fail-in-production-part-1-latency-turns-and-interruptions).
+
+## 3. Targets
+
+| Moment | Today | Target |
+|---|---|---|
+| Driver stops talking → phone sends | 1.4 s fixed | 0.7 s when the sentence is complete, 1.4 s otherwise |
+| Question sent → first sound | a tone, then silence | under 1.5 s (phone filler) |
+| Question sent → first word of the answer | 6–11 s (26–40 s after a job) | 2–4 s for ordinary questions |
+| Gap with no sound while working | up to 15 s | no more than about 8 s |
+| A long job (e.g. make a PDF) | blocks the conversation for minutes | handed off within about 5 s; announced when done |
+
+## 4. Litos.Api side (user, on the PC)
+
+### 4.1 Sentence splitting — `SentenceChunker.cs`
+
+1. **End sentences at `।` and `॥` as well**, and at `.`, `?`, `!` at the end of the buffer when the message has ended
+   (already done by `Flush`). `।` is usually followed by a space but not always; accept it either way.
+2. **Shorter first sentence.** Let the first sentence of a message go at about 8 characters (`minLength` for the
+   first piece only), so "Sure, checking." plays at once; keep 20 after that.
+3. **Flush stale text during streaming too.** `FlushStale` is only called on non-`TextDelta` events today, so a
+   long run-on sentence waits until a tool runs or the message ends. Call it on every delta as well (and ideally
+   on a timer, so text that stops arriving mid-sentence still goes out after 1.5 s).
+4. Tests: a Devanagari answer of three sentences gives three `say` replies; "Sure, checking. The weather is…"
+   gives "Sure, checking." first.
+
+### 4.2 Voice prompt — `VoiceSystemPromptProvider.cs`
+
+Keep the Hinglish/Devanagari lines from 418f684. Add:
+
+- The first sentence answers the question, or says what you're about to do ("Let me look that up."). No preamble.
+- Two or three short sentences for most answers. Offer more instead of giving it ("Want the details?").
+- Before a step that will take more than a few seconds, say so in one short sentence.
+- For anything that will take more than about 20 s (making a file, a long search, a calculation over many
+  files), use the background job tool (§4.3) instead of doing it in the turn.
+
+### 4.3 Background jobs (new)
+
+The turn should end quickly; the work carries on.
+
+1. **A `StartBackgroundJob` tool** for voice sessions (name it as you like). The agent calls it with a short title
+   ("the trip expenses PDF") and the instructions. The tool returns immediately; the agent then says one line
+   ("I'll make the PDF in the background and tell you when it's ready.") and the turn ends with `done`.
+2. **The job runs in its own agent session**, not the voice session, so the next question isn't steered into it
+   and the voice session stays fast. It can still use `SendToPhone`.
+3. **When the job finishes or fails**, the PC sends a **`notice`** reply (§6) with one spoken line:
+   "Your trip expenses PDF is ready. I've sent it to your phone." / "I couldn't finish the PDF: the folder was empty."
+4. **Voice tools to manage jobs:** "what are you working on?" (list running jobs with their titles and how long
+   they've run) and "stop the PDF" (cancel a job).
+5. Optional: a progress `notice` for a job running more than about 2 minutes, no more than one every 2 minutes.
+   Keep these rare: the driver didn't ask for them.
+
+### 4.4 Faster turns
+
+1. **Ack at once.** `ack` should go out the moment the bridge reads the request, before any model call
+   (it does today; keep it that way).
+2. **A fast model for the voice session** (ReadMe_VoiceDrive.md §15 question 3). Heavy work moves to background
+   jobs (§4.3), which use the PC's normal model.
+3. **Load memory once per drive**, not per turn, if it is being loaded per turn.
+4. Keep the existing tool and progress lines (§13.6a). With the phone filler (§5.1) they no longer need to come
+   early; 5 s and 12 s gaps are fine.
+
+### 4.5 Checks
+
+- An ordinary question ("what's the weather in Delhi") gives its first `say` within 4 s of the request in the log.
+- A Hindi answer arrives as several `say` replies.
+- "Make me a PDF of …" ends its turn within about 10 s; a `notice` arrives when the PDF is done; a question asked
+  in between is answered normally.
+
+## 5. Phone side (Claude, iPhone app first, then Android)
+
+### 5.1 Instant filler and spoken progress — `DriveSession`
+
+- **Filler.** If no `tool` or `say` has arrived **1.2 s** after the question was sent, the phone speaks a short line
+  itself, once per turn, taking turns between a few: "One moment.", "Let me check.", "Sure, give me a second."
+  If the last answer was in Devanagari, a Hindi line instead ("एक सेकंड।"), which the Hindi voice speaks
+  (418f684's `Speaker.spokenLanguage`).
+- **No silent gaps.** After that, if nothing has come for **8 s**, a soft tone; every second gap, a short spoken
+  line ("Still on it.", "Nearly there.") instead. Any reply from the PC resets the clock, so the PC's own
+  progress lines (§13.6a) take priority and the phone stays quiet while they're coming.
+- **Don't talk over the answer.** A filler that has started is finished, then the answer plays; fillers never
+  start once the first `say` has arrived.
+- Replaces the current single tone plus a tone every 15 s.
+
+### 5.2 Shorter wait after the driver stops talking — `SpeechListener`
+
+- Silence needed to end the question: **0.7 s** if the live transcript looks complete, **1.4 s** if it ends in a
+  word that means more is coming ("and", "but", "so", "the", "um", "aur", "ki", "toh", "matlab", …) or is under
+  two words.
+- Tested in the car before it becomes the default; a setting keeps the old fixed 1.4 s.
+
+### 5.3 `notice` replies
+
+- `poll()` hands a `notice` to the existing announcement queue (the one received files use), so it's spoken
+  when the phone is idle, or straight after the current answer, never in the middle of one.
+- Shown in the conversation on the home screen.
+- Older app builds ignore it (they log "no longer waiting for that turn"), so nothing breaks either way.
+
+### 5.4 Later
+
+- Barge-in: listen for the wake word while Litos is speaking (needs echo cancellation over HFP; test in the car).
+- The 3-minute give-up stays, but with background jobs it should no longer be hit.
+
+## 6. Protocol addition (both sides)
+
+One new reply type, PC → phone; everything else is unchanged and `V` stays 1.
+
+| Field | Value |
+|---|---|
+| `type` | `"notice"` |
+| `turnId` | `notice-{id}`, a new id per notice (like `file-{fileId}` for files) |
+| `seq` | `0` |
+| `text` | one or two short sentences, ready to speak |
+
+Deduplication id is `{turnId}:{seq}` as for every reply. Add `public const string Notice = "notice";` to
+`VoiceReplyTypes` and a `VoiceReply.ForNotice(string text)` helper in `Litos.VoiceDrive.Contracts`; the iPhone app
+mirrors it in `VoiceProtocol.swift`.
+
+## 7. Order of work
+
+| Step | Litos.Api (user) | Phone (Claude) |
+|---|---|---|
+| 1 | §4.1 sentence splitting, §4.2 prompt | §5.1 filler and spoken progress, §5.2 shorter wait, §5.3 `notice` |
+| 2 | §4.3 background jobs + `notice`, §4.4 fast model | Android app: same as step 1 |
+| 3 | — | §5.4 barge-in trial |
+
+The phone work in step 1 doesn't depend on the PC changes; each side can be tested alone, then together in the car.
