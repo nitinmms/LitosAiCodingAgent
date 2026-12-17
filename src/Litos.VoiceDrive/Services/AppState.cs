@@ -25,6 +25,9 @@ public sealed record VoiceSettings
     /// <summary>End the question after a shorter pause when the sentence sounds finished (0.8 s instead of the recogniser's own wait).</summary>
     public bool QuickEndOfSpeech { get; init; } = true;
 
+    /// <summary>Say "Hey Jarvis" while Litos is talking to cut it off (barge-in).</summary>
+    public bool InterruptByVoice { get; init; } = true;
+
     public DriveSettings ToDriveSettings() => new() { FollowUpWindow = TimeSpan.FromSeconds(FollowUpSeconds) };
 
     const string Key = "voice-settings";

@@ -132,7 +132,7 @@ The turn should end quickly; the work carries on.
 - Shown in the conversation on the home screen.
 - Older app builds ignore it (they log "no longer waiting for that turn"), so nothing breaks either way.
 
-### 5.4 Barge-in (iPhone: built 2026-12-17; Android: not yet)
+### 5.4 Barge-in (built 2026-12-17 in both apps)
 
 - While a turn runs (Litos working or talking), the phone listens for the wake word on the car's microphone. "Hey
   Jarvis" stops Litos mid-word, sends `cancel` to the PC without waiting for it, and listens for the next question at
@@ -143,7 +143,11 @@ The turn should end quickly; the work carries on.
   on its own, raise it.
 - "Stop", "never mind", "that's enough", "bas", "ruko", "rehne do" (and the Devanagari forms) on their own are never
   sent to Litos: the phone says "Okay." and goes back to waiting. This works for any follow-up, not only after a barge-in.
-- Setting: "Interrupt by saying "Hey Jarvis"" (on by default). Tests: `Tests/BargeInTests.swift`.
+- Setting: "Interrupt by saying "Hey Jarvis"" (on by default). Tests: `Tests/BargeInTests.swift` (iPhone) and
+  `tests/Litos.VoiceDrive.Core.Tests/BargeInTests.cs` (Android's shared core).
+- **Android:** the logic is in `DriveSession` (Core); `IVoiceIo.WaitForBargeInAsync` has a default that never fires, so
+  the CLI is unchanged. `AndroidVoiceIo` runs a second `WakeListener` on the `VoiceCommunication` input, which during
+  the hands-free call is the car's mic with Android's echo cancellation applied.
 - The 3-minute give-up stays, but with background jobs it should no longer be hit.
 
 ### 5.5 Built in the iPhone app (2026-12-17)
@@ -190,6 +194,6 @@ mirrors it in `VoiceProtocol.swift`.
 |---|---|---|
 | 1 | §4.1 sentence splitting, §4.2 prompt | §5.1 filler and spoken progress, §5.2 shorter wait, §5.3 `notice` |
 | 2 | §4.3 background jobs + `notice`, §4.4 fast model | Android app: same as step 1 |
-| 3 | — | §5.4 barge-in: iPhone built; Android next |
+| 3 | — | §5.4 barge-in: built in both apps; needs a car test |
 
 The phone work in step 1 doesn't depend on the PC changes; each side can be tested alone, then together in the car.

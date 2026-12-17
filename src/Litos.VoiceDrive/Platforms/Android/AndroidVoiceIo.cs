@@ -93,6 +93,38 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
         }
     }
 
+    // ---------- barge-in ----------
+
+    const float BargeInMargin = 0.15f;
+
+    /// <summary>
+    /// The wake word while Litos is talking or working (docs/ReadMe_VoiceDriveConversation.md §5.4). Read from the
+    /// VoiceCommunication input, which during the hands-free call applies Android's echo cancellation to Litos's own
+    /// voice; Litos never says "Hey Jarvis" itself, and a slightly higher threshold than usual keeps what echo is left
+    /// from setting it off.
+    /// </summary>
+    public async Task WaitForBargeInAsync(CancellationToken ct)
+    {
+        var settings = _settings();
+        if (!settings.InterruptByVoice)
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return;
+        }
+        var threshold = Math.Min(settings.WakeThreshold + BargeInMargin, 0.9f);
+        var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listener = new WakeListener(_detector, threshold, _log, AudioSource.VoiceCommunication);
+        listener.Start(_ => heard.TrySetResult(), ex => heard.TrySetException(ex));
+        try
+        {
+            await heard.Task.WaitAsync(ct);
+        }
+        finally
+        {
+            listener.Stop(); // joins the thread: the microphone is free for SpeechRecognizer afterwards
+        }
+    }
+
     // ---------- listening for the question ----------
 
     /// <summary>

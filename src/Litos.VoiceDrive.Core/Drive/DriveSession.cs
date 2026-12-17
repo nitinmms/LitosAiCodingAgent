@@ -276,6 +276,11 @@ public sealed class DriveSession
                 await SpeakAsync(SpokenLines.DidNotCatch, ct);
                 return;
             }
+            if (StopPhrase.Matches(text))
+            {
+                await NoticeAsync(SpokenLines.Okay, ct);
+                return;
+            }
 
             while (true)
             {
@@ -289,6 +294,12 @@ public sealed class DriveSession
                 SetState(DriveState.Listening);
                 text = await ListenInCarAsync(window, ct);
                 if (string.IsNullOrWhiteSpace(text)) break;
+                if (StopPhrase.Matches(text))
+                {
+                    // "Stop" / "never mind" after an answer or a barge-in: end the conversation, don't ask Litos.
+                    await NoticeAsync(SpokenLines.Okay, ct);
+                    break;
+                }
             }
         }
         finally
@@ -323,6 +334,22 @@ public sealed class DriveSession
         using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         lock (_gate) _turnCts = turnCts;
         Raise(DriveEventKind.You, text);
+
+        // Barge-in (§5.4): the wake word during the turn cuts Litos off, as the Talk button does.
+        var bargedIn = 0;
+        using var bargeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var barge = Task.Run(async () =>
+        {
+            try
+            {
+                await _io.WaitForBargeInAsync(bargeCts.Token);
+                _log("Wake word while Litos was talking: interrupting.");
+                Interlocked.Exchange(ref bargedIn, 1);
+                turnCts.Cancel();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { _log($"Listening for the wake word during the answer failed: {ex.Message}"); }
+        });
         try
         {
             SetState(DriveState.Sending);
@@ -432,6 +459,14 @@ public sealed class DriveSession
                 }
             }
         }
+        catch (OperationCanceledException) when (turnCts.IsCancellationRequested && !ct.IsCancellationRequested
+            && Volatile.Read(ref bargedIn) == 1)
+        {
+            // The driver is already saying the next thing: listen at once, tell the PC on the side.
+            Raise(DriveEventKind.Notice, SpokenLines.Interrupted);
+            _ = SendCancelAsync(turnId, _driveCt);
+            return TurnOutcome.Interrupted;
+        }
         catch (OperationCanceledException) when (turnCts.IsCancellationRequested && !ct.IsCancellationRequested)
         {
             // The button: stop talking, tell the PC to stop too, then listen.
@@ -449,6 +484,9 @@ public sealed class DriveSession
         {
             lock (_gate) _turnCts = null;
             _inboxes.TryRemove(turnId, out _);
+            // Give the microphone back before anything listens again.
+            bargeCts.Cancel();
+            await barge;
         }
     }
 

@@ -64,6 +64,7 @@ sealed class FakePhoneQueue : IPhoneQueue
 sealed class FakeVoiceIo : IVoiceIo
 {
     readonly Channel<bool> _wakeWords = Channel.CreateUnbounded<bool>();
+    readonly Channel<bool> _bargeIns = Channel.CreateUnbounded<bool>();
     readonly ConcurrentQueue<string?> _utterances = new();
     readonly ConcurrentQueue<string> _script = new();
     volatile bool _carOn;
@@ -77,6 +78,15 @@ sealed class FakeVoiceIo : IVoiceIo
     public int WakeWaits;
 
     public void SayWakeWord() => _wakeWords.Writer.TryWrite(true);
+
+    /// <summary>The wake word while a turn is running (barge-in).</summary>
+    public void SayWakeWordWhileLitosTalks() => _bargeIns.Writer.TryWrite(true);
+
+    public async Task WaitForBargeInAsync(CancellationToken ct)
+    {
+        await _bargeIns.Reader.ReadAsync(ct);
+        _script.Enqueue("barge-in");
+    }
 
     /// <summary>What the next ListenAsync calls hear, in order; null = silence. With none queued, it hears silence.</summary>
     public void WillHear(params string?[] utterances)

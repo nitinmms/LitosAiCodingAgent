@@ -42,6 +42,10 @@
         <label class="lbl" for="quickend">Answer sooner when you've finished<span class="sub">Sends your question after a short pause (0.8 s) when the sentence sounds finished; after words like "and" or "um" it waits as before. Turn off if it cuts you off.</span></label>
         <input id="quickend" type="checkbox" checked="@S.QuickEndOfSpeech" @onchange="e => Update(s => s with { QuickEndOfSpeech = (bool)e.Value! })" />
     </div>
+    <div class="row">
+        <label class="lbl" for="bargein">Interrupt by saying "Hey Jarvis"<span class="sub">While Litos is talking or working, the wake word cuts it off and it listens to you. Say "stop" or "never mind" to end there.</span></label>
+        <input id="bargein" type="checkbox" checked="@S.InterruptByVoice" @onchange="e => Update(s => s with { InterruptByVoice = (bool)e.Value! })" />
+    </div>
     <div class="row"><div class="lbl">Speech recognition<span class="sub">Android's built-in recogniser, after the wake word only. Uses mobile data.</span></div><span class="val">Built-in</span></div>
 </section>
 

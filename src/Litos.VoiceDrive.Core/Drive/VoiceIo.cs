@@ -29,6 +29,13 @@ public interface IVoiceIo
     void ReleaseCarAudio();
 
     void PlayTone(DriveTone tone);
+
+    /// <summary>
+    /// Barge-in (docs/ReadMe_VoiceDriveConversation.md §5.4): listens for the wake word while a turn is running, Litos
+    /// talking or working, and completes when the driver says it. Never completes (until cancelled) where that is off
+    /// or impossible, which is the default. Takes the microphone only while it runs.
+    /// </summary>
+    Task WaitForBargeInAsync(CancellationToken ct) => Task.Delay(Timeout.Infinite, ct);
 }
 
 public enum ListenFrom
@@ -140,6 +147,12 @@ public static class SpokenLines
     /// <summary>Shown and logged, never spoken: the call has the car's audio.</summary>
     public const string PausedForCall = "Paused for a phone call.";
 
+    /// <summary>Said when the driver ends the conversation with "stop" or "never mind".</summary>
+    public const string Okay = "Okay.";
+
+    /// <summary>Shown when the driver cut Litos off with the wake word.</summary>
+    public const string Interrupted = "Interrupted.";
+
     /// <summary>Said by the phone itself when the PC has nothing to say yet, taking turns. Hindi ones after a Hindi exchange.</summary>
     public static readonly string[] Fillers = ["One moment.", "Let me check.", "Sure, give me a second."];
     public static readonly string[] HindiFillers = ["एक सेकंड।", "अभी देखता हूँ।", "हाँ, एक मिनट।"];
@@ -150,6 +163,31 @@ public static class SpokenLines
 
     /// <summary>Whether the text is (partly) in Devanagari, the script the voice prompt asks Litos to use for Hindi and Hinglish.</summary>
     public static bool HasDevanagari(string? text) => text is not null && text.Any(c => c is >= '\u0900' and <= '\u097F');
+}
+
+/// <summary>
+/// "Stop", "never mind", "bas", "ruko" on their own: the driver wants Litos to stop, not to be asked something.
+/// Never sent to Litos as a question (docs/ReadMe_VoiceDriveConversation.md §5.4).
+/// </summary>
+public static class StopPhrase
+{
+    static readonly HashSet<string> Phrases = new(StringComparer.Ordinal)
+    {
+        "stop", "stop it", "stop talking", "cancel", "cancel that", "never mind", "nevermind", "forget it", "that's enough",
+        "enough", "shut up", "quiet", "be quiet", "okay stop", "ok stop", "no stop", "thank you", "thanks", "that's all",
+        "bas", "bas karo", "ruko", "ruk jao", "rehne do", "chhodo", "chodo", "chup", "theek hai bas",
+        "बस", "बस करो", "रुको", "रुक जाओ", "रहने दो", "छोड़ो", "चुप",
+    };
+
+    public static bool Matches(string? heard)
+    {
+        if (string.IsNullOrWhiteSpace(heard)) return false;
+        var kept = new string(heard.ToLowerInvariant()
+            .Where(c => c == '\'' || !(char.IsPunctuation(c) || c is '।' or '॥'))
+            .ToArray());
+        var cleaned = string.Join(' ', kept.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return Phrases.Contains(cleaned);
+    }
 }
 
 /// <summary>
