@@ -102,6 +102,28 @@ The turn should end quickly; the work carries on.
 - "Make me a PDF of …" ends its turn within about 10 s; a `notice` arrives when the PDF is done; a question asked
   in between is answered normally.
 
+### 4.6 Built in Litos.Api (2026-12-17)
+
+§4.1–4.3 are built (by Claude, not the user as first planned); §4.4's fast voice model is left for later, and memory
+needed no change (it is loaded by the workspace's `AGENTS.md` on the first message, not per turn in code).
+Covered by `dotnet test tests/Litos.Api.Tests` (`VoiceJobsTests.cs` is new). Not yet tried in the car.
+
+- **Sentences.** `SentenceChunker` ends a sentence at `।` and `॥` too, with or without a space after; the first
+  sentence of a message (anything since the last `Flush`, i.e. the turn start or the last tool) may be 8 characters.
+  `VoiceReplyComposer` calls `FlushStale` on every delta and has a `Tick()`, which `VoiceSessionDriver` calls every
+  0.5 s while no event comes.
+- **Prompt.** The §4.2 lines are in `VoiceSystemPromptProvider.VoiceGuidelines`, naming the job tools. A job's own
+  turns get `VoiceJobs.Guidelines` instead: no questions, send files with `send_to_phone`, and end with a line
+  `For the driver: …`.
+- **Background jobs** (`Channels/Voice/VoiceJobs.cs`). `start_background_job(title, instructions)`,
+  `list_background_jobs`, `stop_background_job(which)`, available only in the voice session itself. A job is its own
+  AgentWorker turn (owner `voice-job`, session `job-{id}`) in ChannelContext `voice` with the phone's device id, so
+  voice.json gates its tools as on a voice turn; it has its own cancellation, so cancelling or ending the voice turn
+  doesn't stop it. At most 3 run at once. The job cannot see the voice conversation, so the tool tells the model to
+  put everything into the instructions. When a job ends, a `notice` goes to the voice session: the job's
+  `For the driver:` line, else "{Title} is ready." / "I couldn't finish {title}."; a job the driver stopped sends none.
+  The job tools have no spoken tool line (they return at once). No progress notices (§4.3.5 left out).
+
 ## 5. Phone side (Claude, iPhone app first, then Android)
 
 ### 5.1 Instant filler and spoken progress — `DriveSession`

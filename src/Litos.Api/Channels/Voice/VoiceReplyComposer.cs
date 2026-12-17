@@ -44,7 +44,10 @@ public sealed class VoiceReplyComposer(Func<DateTimeOffset> clock, string? reque
         switch (evt)
         {
             case TextDelta delta:
+                // A run-on sentence still streaming also goes out once stale, not only when a tool
+                // runs or the message ends (docs/ReadMe_VoiceDriveConversation.md §4.1).
                 AddSentences(replies, _chunker.Append(_fences.Feed(delta.Text)));
+                AddSentences(replies, _chunker.FlushStale());
                 break;
 
             case ToolCallStarted started:
@@ -56,6 +59,10 @@ public sealed class VoiceReplyComposer(Func<DateTimeOffset> clock, string? reque
                 if (narrated)
                 {
                     _lastToolLineAt = now;
+                }
+                else if (ToolLines.IsQuiet(started.ToolName))
+                {
+                    // Returns at once; what the model says next is the news.
                 }
                 else if (NextToolLine(started.ToolName, now) is { } line)
                 {
@@ -82,6 +89,17 @@ public sealed class VoiceReplyComposer(Func<DateTimeOffset> clock, string? reque
                 break;
         }
 
+        return replies;
+    }
+
+    /// <summary>
+    /// Called by the driver when no event has come for a while: text that stopped arriving mid-sentence
+    /// goes out once stale instead of waiting for the next event.
+    /// </summary>
+    public IReadOnlyList<ComposedReply> Tick()
+    {
+        var replies = new List<ComposedReply>();
+        AddSentences(replies, _chunker.FlushStale());
         return replies;
     }
 
@@ -162,6 +180,9 @@ public static class ToolLines
         "mcp__memory__memory_store" or "mcp__memory__memory_update" => "Let me remember that.",
         _ => "One moment.",
     };
+
+    /// <summary>Tools that return at once (the background-job tools), so a "working on it" line would only delay the model's own reply.</summary>
+    public static bool IsQuiet(string toolName) => VoiceJobTools.Names.Contains(toolName);
 
     /// <summary>Tools that do the same kind of step share one line per turn: running commands and writing files are all "working on it".</summary>
     public static string Kind(string toolName) => toolName is "shell" or "write_file" or "edit_file" ? "work" : toolName;

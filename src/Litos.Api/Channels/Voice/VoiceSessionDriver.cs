@@ -30,6 +30,9 @@ public sealed class VoiceSessionDriver(
     public const string ChannelName = "voice";
     public static SessionOwner Owner { get; } = new(ChannelName);
 
+    /// <summary>How often a quiet reply stream checks for stale text to release.</summary>
+    internal static readonly TimeSpan TickInterval = TimeSpan.FromMilliseconds(500);
+
     private readonly Func<DateTimeOffset> _clock = clock ?? (() => DateTimeOffset.UtcNow);
     private readonly ConcurrentDictionary<string, ActiveVoiceTurn> _active = new();
 
@@ -100,14 +103,32 @@ public sealed class VoiceSessionDriver(
         var composer = new VoiceReplyComposer(_clock, request);
         try
         {
-            await foreach (var evt in events.ReadAllAsync(CancellationToken.None))
+            // Wakes every TickInterval while no event comes, so text that stopped arriving
+            // mid-sentence still goes out once stale (docs/ReadMe_VoiceDriveConversation.md §4.1).
+            Task<bool>? waiting = null;
+            while (true)
             {
-                // The phone only hears "something went wrong on the computer", so the reason has to be here.
-                if (evt is ErrorOccurred error)
-                    logger.LogWarning(error.Exception, "Voice turn {TurnId} in session {SessionId} failed: {Message}",
-                        turn.ReplyTurnId, sessionId, error.Exception.Message);
-                foreach (var reply in composer.OnEvent(evt))
-                    await SendComposedAsync(sessionId, turn, reply);
+                waiting ??= events.WaitToReadAsync(CancellationToken.None).AsTask();
+                if (!waiting.IsCompleted && await Task.WhenAny(waiting, Task.Delay(TickInterval)) != waiting)
+                {
+                    foreach (var reply in composer.Tick())
+                        await SendComposedAsync(sessionId, turn, reply);
+                    continue;
+                }
+
+                if (!await waiting)
+                    break;
+                waiting = null;
+
+                while (events.TryRead(out var evt))
+                {
+                    // The phone only hears "something went wrong on the computer", so the reason has to be here.
+                    if (evt is ErrorOccurred error)
+                        logger.LogWarning(error.Exception, "Voice turn {TurnId} in session {SessionId} failed: {Message}",
+                            turn.ReplyTurnId, sessionId, error.Exception.Message);
+                    foreach (var reply in composer.OnEvent(evt))
+                        await SendComposedAsync(sessionId, turn, reply);
+                }
             }
 
             foreach (var reply in composer.Finish())

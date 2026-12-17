@@ -4,17 +4,22 @@ namespace Litos.Api.Channels.Voice;
 
 /// <summary>
 /// Turns a stream of text deltas into sentences the phone can speak one at a time
-/// (docs/ReadMe_VoiceDrive.md §7). A sentence ends at . ? or ! followed by whitespace, or at a line
-/// break, once it is at least <c>minLength</c> characters; shorter pieces ("Sure.") wait for the
-/// next sentence so the phone isn't fed fragments. If text has sat without a boundary for
+/// (docs/ReadMe_VoiceDrive.md §7). A sentence ends at . ? or ! followed by whitespace, at a line
+/// break, or at the Devanagari danda । or ॥ (with or without a space after it: Hindi answers end
+/// their sentences that way, and used to arrive as one block), once it is at least
+/// <c>minLength</c> characters; shorter pieces ("Sure.") wait for the next sentence so the phone
+/// isn't fed fragments. The first sentence of a message (anything said since the last
+/// <see cref="Flush"/>) may be as short as <c>firstMinLength</c>, so "Sure, checking." plays at once
+/// (docs/ReadMe_VoiceDriveConversation.md §4.1). If text has sat without a boundary for
 /// <c>staleAfter</c>, <see cref="FlushStale"/> releases it up to the last whole word, so a long
 /// run-on sentence still starts playing.
 /// </summary>
-public sealed class SentenceChunker(Func<DateTimeOffset> clock, int minLength = 20, TimeSpan? staleAfter = null)
+public sealed class SentenceChunker(Func<DateTimeOffset> clock, int minLength = 20, TimeSpan? staleAfter = null, int firstMinLength = 8)
 {
     private readonly StringBuilder _buffer = new();
     private readonly TimeSpan _staleAfter = staleAfter ?? TimeSpan.FromSeconds(1.5);
     private DateTimeOffset _pendingSince;
+    private bool _first = true;
 
     public IReadOnlyList<string> Append(string text)
     {
@@ -41,8 +46,13 @@ public sealed class SentenceChunker(Func<DateTimeOffset> clock, int minLength = 
         return Emit(cut + 1);
     }
 
-    /// <summary>Everything still buffered, e.g. at the end of a message or before a tool line.</summary>
-    public IReadOnlyList<string> Flush() => _buffer.Length == 0 ? [] : Emit(_buffer.Length);
+    /// <summary>Everything still buffered, e.g. at the end of a message or before a tool line. What follows starts a new message.</summary>
+    public IReadOnlyList<string> Flush()
+    {
+        var pieces = _buffer.Length == 0 ? [] : Emit(_buffer.Length);
+        _first = true;
+        return pieces;
+    }
 
     private List<string> TakeSentences()
     {
@@ -52,16 +62,17 @@ public sealed class SentenceChunker(Func<DateTimeOffset> clock, int minLength = 
 
         for (var i = 0; i < text.Length; i++)
         {
-            var isBoundary = text[i] == '\n'
+            var isBoundary = text[i] is '\n' or '\u0964' or '\u0965' // । ॥
                 || (text[i] is '.' or '?' or '!' && i + 1 < text.Length && char.IsWhiteSpace(text[i + 1]));
             if (!isBoundary)
                 continue;
 
             var candidate = text[start..(i + 1)].Trim();
-            if (candidate.Length < minLength)
+            if (candidate.Length < (_first ? firstMinLength : minLength))
                 continue;
 
             sentences.Add(candidate);
+            _first = false;
             start = i + 1;
         }
 
@@ -79,6 +90,9 @@ public sealed class SentenceChunker(Func<DateTimeOffset> clock, int minLength = 
         var piece = _buffer.ToString(0, length).Trim();
         _buffer.Remove(0, length);
         _pendingSince = clock();
-        return piece.Length == 0 ? [] : [piece];
+        if (piece.Length == 0)
+            return [];
+        _first = false;
+        return [piece];
     }
 }

@@ -74,6 +74,37 @@ public class SentenceChunkerTests
 
     [Fact]
     public void Flush_NothingBuffered_ReturnsNothing() => Assert.Empty(Create().Flush());
+
+    [Fact]
+    public void Append_DevanagariAnswer_EachDandaEndsASentence()
+    {
+        var chunker = Create();
+
+        var sentences = chunker.Append("दिल्ली में आज धूप है और मौसम साफ़ है। तापमान बीस डिग्री के आसपास रहेगा।शाम को हल्की हवा चलेगी।");
+
+        Assert.Equal(
+            ["दिल्ली में आज धूप है और मौसम साफ़ है।", "तापमान बीस डिग्री के आसपास रहेगा।", "शाम को हल्की हवा चलेगी।"],
+            sentences);
+    }
+
+    [Fact]
+    public void Append_ShortFirstSentence_GoesAtOnce_LaterShortOnesStillWait()
+    {
+        var chunker = Create();
+
+        Assert.Equal(["Sure, checking."], chunker.Append("Sure, checking. The weather"));
+        Assert.Empty(chunker.Append(" is hot. It is"));
+    }
+
+    [Fact]
+    public void Flush_StartsANewMessage_WhoseFirstSentenceMayBeShortAgain()
+    {
+        var chunker = Create();
+        chunker.Append("Here is the long first sentence of the answer. ");
+        chunker.Flush();
+
+        Assert.Equal(["All done now."], chunker.Append("All done now. More"));
+    }
 }
 
 public class SpeakableTextTests
@@ -313,6 +344,42 @@ public class VoiceReplyComposerTests
 
         var replies = composer.OnEvent(new StreamHeartbeat());
         Assert.Equal([new ComposedReply(VoiceReplyTypes.Say, "This answer is taking a while to reach any full stop")], replies);
+    }
+
+    [Fact]
+    public void StillStreaming_ALongRunOnSentenceGoesOutOnceStale()
+    {
+        var composer = Create();
+        Assert.Empty(composer.OnEvent(new TextDelta("This answer keeps streaming without reaching")));
+
+        _now = _now.AddSeconds(2);
+
+        var replies = composer.OnEvent(new TextDelta(" any full stop for a long"));
+        Assert.Equal([new ComposedReply(VoiceReplyTypes.Say, "This answer keeps streaming without reaching any full stop for a")], replies);
+    }
+
+    [Fact]
+    public void Tick_ReleasesTextThatStoppedArrivingMidSentence()
+    {
+        var composer = Create();
+        composer.OnEvent(new TextDelta("The model went quiet in the middle of this sen"));
+        Assert.Empty(composer.Tick());
+
+        _now = _now.AddSeconds(2);
+
+        Assert.Equal([new ComposedReply(VoiceReplyTypes.Say, "The model went quiet in the middle of this")], composer.Tick());
+    }
+
+    [Theory]
+    [InlineData(VoiceJobTools.StartName)]
+    [InlineData(VoiceJobTools.ListName)]
+    [InlineData(VoiceJobTools.StopName)]
+    public void BackgroundJobTools_HaveNoToolLine(string tool)
+    {
+        var composer = Create();
+
+        Assert.Empty(composer.OnEvent(Tool(tool)));
+        Assert.False(composer.SaidAnything);
     }
 
     [Fact]

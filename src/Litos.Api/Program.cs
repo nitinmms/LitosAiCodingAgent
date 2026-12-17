@@ -179,6 +179,14 @@ if (voiceAwsCredentials is not null)
     // registry and refuses outside its channel; voice.json gates it on a voice turn.
     builder.Services.AddSingleton<IPhoneFileStore>(sp => new S3PhoneFileStore(sp.GetRequiredService<VoiceConfigStore>(), voiceAwsCredentials));
     builder.Services.AddSingleton<ITool, SendToPhoneTool>();
+
+    // Background jobs (docs/ReadMe_VoiceDriveConversation.md §4.3). AgentWorker is resolved lazily:
+    // its tool registry holds these tools, which hold VoiceJobs.
+    builder.Services.AddSingleton(sp => new VoiceJobs(
+        sp.GetRequiredService<AgentWorker>, sp.GetRequiredService<IVoiceQueue>(), sp.GetRequiredService<ILogger<VoiceJobs>>()));
+    builder.Services.AddSingleton<ITool, StartBackgroundJobTool>();
+    builder.Services.AddSingleton<ITool>(sp => new ListBackgroundJobsTool(sp.GetRequiredService<VoiceJobs>()));
+    builder.Services.AddSingleton<ITool, StopBackgroundJobTool>();
 }
 
 // "What were we talking about yesterday?" over every session in this container (voice, Telegram, web),

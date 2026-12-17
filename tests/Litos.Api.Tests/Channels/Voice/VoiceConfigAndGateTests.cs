@@ -281,6 +281,20 @@ public class VoiceSystemPromptProviderTests
     }
 
     [Fact]
+    public async Task BackgroundJobTurn_GetsTheJobGuidelines_NotTheSpokenOnes()
+    {
+        var provider = new VoiceSystemPromptProvider(new FixedProvider());
+        SystemPromptSections? sections = null;
+
+        await ChannelContext.RunAsAsync("voice", "dev", () =>
+            ChannelContext.RunAsAsync(VoiceJobs.Owner, "job-1", async () =>
+                sections = await provider.BuildAsync(new ToolRegistry([]), null, CancellationToken.None)));
+
+        Assert.Contains(VoiceJobs.Guidelines, sections!.Guidelines);
+        Assert.DoesNotContain(VoiceSystemPromptProvider.VoiceGuidelines, sections.Guidelines);
+    }
+
+    [Fact]
     public async Task OtherTurns_Unchanged()
     {
         var provider = new VoiceSystemPromptProvider(new FixedProvider());
