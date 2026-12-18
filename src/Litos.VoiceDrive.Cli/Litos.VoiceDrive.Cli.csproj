@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="NAudio" Version="2.2.1" />
     <ProjectReference Include="..\Litos.VoiceDrive.Contracts\Litos.VoiceDrive.Contracts.csproj" />
     <ProjectReference Include="..\Litos.VoiceDrive.Core\Litos.VoiceDrive.Core.csproj" />
     <PackageReference Include="AWSSDK.SQS" Version="4.1.0.7" />

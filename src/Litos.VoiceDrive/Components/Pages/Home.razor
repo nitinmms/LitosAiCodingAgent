@@ -1,6 +1,7 @@
 ﻿@page "/"
 @implements IDisposable
 @inject NavigationManager Nav
+@using Litos.VoiceDrive.Core.Realtime
 
 <div class="top">
     <h1>Litos Voice Drive</h1>
@@ -18,7 +19,7 @@
 {
     <div class="hero"><div class="s">Loading…</div></div>
 }
-else if (Host.Pairing is null)
+else if (Host.Pairing is null && !Host.Settings.Live)
 {
     <div class="hero">
         <div class="t">Pair with your PC</div>
@@ -62,6 +63,18 @@ else
         }
     </div>
 
+    @if (Host.Settings.Live && Host.LiveStats is { } live)
+    {
+        <div class="card">
+            <div class="h">Live mode (trial)</div>
+            <div class="line">Connected @live.Connected.TotalMinutes.ToString("0.0") min in @live.Sessions session@(live.Sessions == 1 ? "" : "s") · about $@live.FishUsd.ToString("0.00")</div>
+            @if (live.LastWakeToReady is { } ready)
+            {
+                <div class="line">Ready @ready.TotalSeconds.ToString("0.0") s after waking@(live.LastReplyLatency is { } reply ? $" · reply after {reply.TotalMilliseconds:0} ms" : "") · interrupted @live.BargeIns×</div>
+            }
+        </div>
+    }
+
     @if (_lines.Count > 0)
     {
         <div class="card">
@@ -100,7 +113,14 @@ else
         _ => Host.Driving ? "Checking…" : "Not checked",
     };
 
-    string Title => !Host.Driving ? "Ready" : Host.State switch
+    string Title => !Host.Driving ? "Ready" : Host.LiveState is { } live ? live switch
+    {
+        RealtimeState.Standby when Host.Settings.OnlyInCar && !Host.CarConnected => "Waiting for the car",
+        RealtimeState.Standby => $"Say “{DriveHost.WakeWordSpoken}”",
+        RealtimeState.Connecting => "Connecting…",
+        RealtimeState.Active => "Live: just talk",
+        _ => "Starting…",
+    } : Host.State switch
     {
         DriveState.Waiting when Host.Settings.OnlyInCar && !Host.CarConnected => "Waiting for the car",
         DriveState.Waiting => $"Say “{DriveHost.WakeWordSpoken}”",
@@ -113,6 +133,13 @@ else
 
     string Subtitle => !Host.Driving
         ? $"Tap Start, then say “{DriveHost.WakeWordSpoken}” and your question."
+        : Host.LiveState is { } live ? live switch
+        {
+            RealtimeState.Standby => "Nothing is connected (or billed) until you say it.",
+            RealtimeState.Connecting => "Go ahead and talk: what you say now is sent once it's connected.",
+            RealtimeState.Active => $"Talk over it any time to interrupt. It disconnects after {Host.Settings.LiveIdleSeconds} s of quiet.",
+            _ => "",
+        }
         : Host.State switch
         {
             DriveState.Waiting when Host.Settings.OnlyInCar && !Host.CarConnected => "It starts listening when the phone connects to the car (you can change this in Settings).",
@@ -121,7 +148,7 @@ else
             _ => "",
         };
 
-    string ActionLabel => Host.State is DriveState.Sending or DriveState.Working or DriveState.Speaking ? "Interrupt" : "Talk now";
+    string ActionLabel => Host.LiveState is { } live ? (live == RealtimeState.Active ? "Interrupt" : "Talk now") : Host.State is DriveState.Sending or DriveState.Working or DriveState.Speaking ? "Interrupt" : "Talk now";
 
     protected override void OnInitialized()
     {

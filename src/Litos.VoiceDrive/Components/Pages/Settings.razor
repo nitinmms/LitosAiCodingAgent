@@ -12,6 +12,46 @@
 </div>
 
 <section class="sec">
+    <h2>Voice mode</h2>
+    <div class="row">
+        <label class="lbl" for="mode">How Voice Drive talks<span class="sub">Classic: your question goes to Litos on your PC. Live (trial): a natural back-and-forth with Fish Audio through OpenRouter; you can talk over it. Live has no PC tools or memory yet. Applies from the next Start.</span></label>
+        <select id="mode" value="@S.VoiceMode" @onchange="e => Update(s => s with { VoiceMode = e.Value!.ToString()! })">
+            <option value="@VoiceModes.Classic">Classic</option><option value="@VoiceModes.Live">Live (trial)</option>
+        </select>
+    </div>
+    @if (S.Live)
+    {
+        <div class="row col">
+            <div class="lbl">OpenRouter key<span class="sub">Your own key, kept in the phone's secure storage. Live mode costs about $1.20 per connected hour, billed to it; it connects only after the wake word.</span></div>
+            @if (_maskedKey is not null)
+            {
+                <div class="rowbtns"><span class="val">@_maskedKey</span>
+                    <button class="small" disabled="@_testingLive" @onclick="TestLive">@(_testingLive ? "Testing…" : "Test")</button>
+                    <button class="small danger" @onclick="ClearKey">Remove</button></div>
+            }
+            else
+            {
+                <div class="rowbtns"><input type="password" autocomplete="off" placeholder="sk-or-…" @bind="_newKey" />
+                    <button class="small" disabled="@string.IsNullOrWhiteSpace(_newKey)" @onclick="SaveKey">Save</button></div>
+            }
+            @if (_liveResult is not null) { <span class="sub">@_liveResult</span> }
+        </div>
+        <div class="row">
+            <label class="lbl" for="idle">Disconnect after quiet<span class="sub">Shorter costs less; longer reconnects less often</span></label>
+            <select id="idle" value="@S.LiveIdleSeconds" @onchange="e => Update(s => s with { LiveIdleSeconds = int.Parse(e.Value!.ToString()!) })">
+                <option value="30">30 s</option><option value="60">60 s</option><option value="120">2 min</option>
+            </select>
+        </div>
+        <div class="row">
+            <label class="lbl" for="eager">Answering<span class="sub">If it answers before you've finished, choose Patient</span></label>
+            <select id="eager" value="@S.LiveEagerness" @onchange="e => Update(s => s with { LiveEagerness = e.Value!.ToString()! })">
+                <option value="auto">Normal</option><option value="low">Patient</option><option value="high">Quick</option>
+            </select>
+        </div>
+    }
+</section>
+
+<section class="sec">
     <h2>Wake word</h2>
     <div class="row"><div class="lbl">Wake word<span class="sub">Say it, then your question. A “Litos” wake word comes later.</span></div><span class="val">“@DriveHost.WakeWordSpoken”</span></div>
     <div class="row col">
@@ -99,7 +139,47 @@
 
     static float Threshold(int sensitivity) => 0.85f - sensitivity * 0.05f;
 
-    protected override void OnInitialized() => Host.Changed += Refresh;
+    string? _maskedKey, _newKey, _liveResult;
+    bool _testingLive;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Host.Changed += Refresh;
+        if (await OpenRouterKeyStore.LoadAsync() is { } key) _maskedKey = OpenRouterKeyStore.Mask(key);
+    }
+
+    async Task SaveKey()
+    {
+        var key = _newKey?.Trim();
+        _newKey = null;
+        if (string.IsNullOrEmpty(key)) return;
+        try
+        {
+            await OpenRouterKeyStore.SaveAsync(key);
+            _maskedKey = OpenRouterKeyStore.Mask(key);
+            _liveResult = "Saved. Tap Test to check it (a few seconds of billed time).";
+        }
+        catch (Exception ex)
+        {
+            _liveResult = "Couldn't save the key securely: " + ex.Message; // never fall back to plain settings
+        }
+    }
+
+    void ClearKey()
+    {
+        OpenRouterKeyStore.Clear();
+        _maskedKey = null;
+        _liveResult = "Key removed.";
+    }
+
+    async Task TestLive()
+    {
+        _testingLive = true;
+        _liveResult = null;
+        try { _liveResult = await Host.TestLiveAsync(); }
+        catch (Exception ex) { _liveResult = ex.Message; }
+        _testingLive = false;
+    }
 
     void Refresh() => InvokeAsync(StateHasChanged);
 

@@ -7,6 +7,7 @@ using Litos.VoiceDrive.Contracts;
 // Console stand-in for the Voice Drive phone app (docs/ReadMe_VoiceDrive.md §9).
 //
 //   litos-voice --profile litos-phone --requests <url> --replies <url> --device <id> [--say "question"] [--timeout 180]
+//   litos-voice --s2s [--wav a.wav …]   (speech-to-speech car check against OpenRouter's realtime Fish model; see S2sMode.cs)
 //   litos-voice --drive --profile … --requests … --replies … --device …   (the phone app's own conversation flow; see DriveMode.cs)
 //
 // The key comes only from the named profile, never the ambient AWS_* variables: a PC that already
@@ -14,6 +15,8 @@ using Litos.VoiceDrive.Contracts;
 //
 // Interactive: type a line to send it as a turn; /ping, /cancel, /quit. With --say it sends one
 // turn, prints the replies, and exits 0 on "done" (1 on timeout or no ack), for scripted checks.
+
+if (args.Contains("--s2s")) return await S2sMode.RunAsync(args); // speech-to-speech car check; see S2sMode.cs
 
 var options = ParseArgs(args);
 if (options is null)

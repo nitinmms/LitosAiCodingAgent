@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Litos.VoiceDrive.Core.Drive;
 using Litos.VoiceDrive.Core.Link;
+using Litos.VoiceDrive.Core.Realtime;
 
 namespace Litos.VoiceDrive;
 
@@ -28,7 +29,27 @@ public sealed record VoiceSettings
     /// <summary>Say "Hey Jarvis" while Litos is talking to cut it off (barge-in).</summary>
     public bool InterruptByVoice { get; init; } = true;
 
+    /// <summary>
+    /// "classic": the wake word, then your question goes to Litos on your PC and its answer is spoken (the default).
+    /// "live": a live conversation with Fish Audio through OpenRouter (docs/ReadMe_VoiceDrive_S2S.md), the car check.
+    /// </summary>
+    public string VoiceMode { get; init; } = VoiceModes.Classic;
+
+    /// <summary>Live mode: close the paid session after this many seconds with nothing said (§5.5).</summary>
+    public int LiveIdleSeconds { get; init; } = 60;
+
+    /// <summary>Live mode: Fish's turn-taking, "auto", "low" (waits longer before answering) or "high".</summary>
+    public string LiveEagerness { get; init; } = "auto";
+
+    public bool Live => VoiceMode == VoiceModes.Live;
+
     public DriveSettings ToDriveSettings() => new() { FollowUpWindow = TimeSpan.FromSeconds(FollowUpSeconds) };
+
+    public RealtimeOptions ToRealtimeOptions() => new()
+    {
+        IdleTimeout = TimeSpan.FromSeconds(Math.Clamp(LiveIdleSeconds, 15, 600)),
+        Eagerness = LiveEagerness,
+    };
 
     const string Key = "voice-settings";
 
@@ -40,6 +61,42 @@ public sealed record VoiceSettings
     }
 
     public void Save() => Preferences.Default.Set(Key, JsonSerializer.Serialize(this));
+}
+
+public static class VoiceModes
+{
+    public const string Classic = "classic";
+    public const string Live = "live";
+}
+
+/// <summary>
+/// The user's own OpenRouter key for live mode (docs/ReadMe_VoiceDrive_S2S.md §5.1), in SecureStorage only: never in
+/// settings, the log, or anything sent to the PC.
+/// </summary>
+public static class OpenRouterKeyStore
+{
+    const string Key = "openrouter-key";
+
+    public static async Task<string?> LoadAsync()
+    {
+        try
+        {
+            var key = await SecureStorage.Default.GetAsync(Key);
+            return string.IsNullOrWhiteSpace(key) ? null : key;
+        }
+        catch (Exception)
+        {
+            SecureStorage.Default.Remove(Key);
+            return null;
+        }
+    }
+
+    public static Task SaveAsync(string key) => SecureStorage.Default.SetAsync(Key, key.Trim());
+
+    public static void Clear() => SecureStorage.Default.Remove(Key);
+
+    /// <summary>"sk-or-…1a2b": enough to recognise it, never enough to use it.</summary>
+    public static string Mask(string key) => key.Length <= 10 ? "…" : key[..6] + "…" + key[^4..];
 }
 
 /// <summary>The pairing (with the phone's AWS key) in SecureStorage, which Android backs with the Keystore.</summary>

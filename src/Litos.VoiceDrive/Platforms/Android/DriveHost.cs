@@ -2,6 +2,7 @@ using Android.Content;
 using Android.OS;
 using Litos.VoiceDrive.Core.Drive;
 using Litos.VoiceDrive.Core.Link;
+using Litos.VoiceDrive.Core.Realtime;
 using Litos.VoiceDrive.Core.WakeWord;
 
 namespace Litos.VoiceDrive;
@@ -26,6 +27,7 @@ public sealed class DriveHost
     CarWatcher _car = null!;
     WakeWordDetector? _detector;
     DriveSession? _session;
+    RealtimeDrive? _live;
     CancellationTokenSource? _stop;
 
     public DriveLog Log { get; } = new();
@@ -58,6 +60,12 @@ public sealed class DriveHost
     public bool CarConnected => _car?.Connected ?? false;
     public string? CarName => _car?.CarName;
     public string? LastProblem { get; private set; }
+
+    /// <summary>Live mode's state while a live drive runs; null in classic mode.</summary>
+    public RealtimeState? LiveState => _live?.State;
+
+    /// <summary>Live mode's figures for the current (or last) live drive: speed and estimated cost.</summary>
+    public RealtimeStats? LiveStats { get; private set; }
 
     public IReadOnlyList<TranscriptLine> Transcript { get { lock (_gate) return _transcript.ToArray(); } }
 
@@ -110,7 +118,7 @@ public sealed class DriveHost
     /// <summary>Starts the foreground service, which calls <see cref="RunDriveAsync"/>. Must be called while the app is on screen.</summary>
     public void StartDrive()
     {
-        if (Driving || Pairing is null) return;
+        if (Driving || (Pairing is null && !Settings.Live)) return; // live mode needs no PC yet (the car check)
         Driving = true;
         LastProblem = null;
         Changed?.Invoke();
@@ -120,10 +128,19 @@ public sealed class DriveHost
     public void StopDrive() => _stop?.Cancel();
 
     /// <summary>The steering-wheel button, the car's voice button, or Talk/Interrupt on screen.</summary>
-    public void Press() => _session?.Press();
+    public void Press()
+    {
+        if (_live is { } live) live.Press();
+        else _session?.Press();
+    }
 
     internal async Task RunDriveAsync()
     {
+        if (Settings.Live)
+        {
+            await RunLiveDriveAsync();
+            return;
+        }
         var pairing = Pairing;
         if (pairing is null) return;
         using var stop = new CancellationTokenSource();
@@ -166,6 +183,92 @@ public sealed class DriveHost
             Log.Write("Drive stopped.");
             _ctx.StopService(new Intent(_ctx, typeof(DriveService)));
             Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Live mode (docs/ReadMe_VoiceDrive_S2S.md, car check): the same wake word, car link, buttons and call handling as
+    /// a classic drive, but a live conversation with Fish through OpenRouter, opened on the wake word and closed after a
+    /// quiet minute. No PC involved yet.
+    /// </summary>
+    async Task RunLiveDriveAsync()
+    {
+        using var stop = new CancellationTokenSource();
+        _stop = stop;
+        AndroidVoiceIo? io = null;
+        MediaButtons? buttons = null;
+        CallWatcher? calls = null;
+        try
+        {
+            _detector ??= await LoadDetectorAsync();
+            io = new AndroidVoiceIo(_ctx, _detector, _car, () => Settings, Log.Write);
+            var live = new RealtimeDrive(io, () => new AndroidRealtimeAudio(24000, Log.Write), () => new WebSocketTransport(),
+                _ => OpenRouterKeyStore.LoadAsync(), () => Settings.ToRealtimeOptions(), Log.Write);
+            live.Changed += () =>
+            {
+                State = live.State switch
+                {
+                    RealtimeState.Standby => DriveState.Waiting,
+                    RealtimeState.Connecting => DriveState.Sending,
+                    RealtimeState.Active => DriveState.Speaking,
+                    _ => DriveState.Stopped,
+                };
+                LiveStats = live.Stats;
+                LastProblem = live.LastProblem;
+                Changed?.Invoke();
+            };
+            live.Said += text =>
+            {
+                Add("Litos", text);
+                Changed?.Invoke();
+            };
+            _live = live;
+            buttons = new MediaButtons(_ctx, live.Press, Log.Write);
+            buttons.Start();
+            calls = new CallWatcher(_ctx, live.CallStarted, live.CallEnded, Log.Write);
+            calls.Start();
+            Log.Write($"Live drive started ({Settings.ToRealtimeOptions().Model}, quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
+            await live.RunAsync(stop.Token);
+        }
+        catch (Exception ex)
+        {
+            LastProblem = $"{ex.GetType().Name}: {ex.Message}";
+            Log.Write("Live drive failed: " + LastProblem);
+        }
+        finally
+        {
+            calls?.Stop();
+            calls?.Dispose();
+            buttons?.Stop();
+            io?.Dispose();
+            _live = null;
+            _stop = null;
+            Driving = false;
+            State = DriveState.Stopped;
+            Log.Write("Live drive stopped." + (LiveStats is { } s ? $" Connected {s.Connected.TotalMinutes:0.0} min in {s.Sessions} session(s), about ${s.FishUsd:0.00}." : ""));
+            _ctx.StopService(new Intent(_ctx, typeof(DriveService)));
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>The Settings screen's live-mode Test: opens a session with the saved key and closes it at once (a few seconds, billed).</summary>
+    public async Task<string> TestLiveAsync()
+    {
+        var key = await OpenRouterKeyStore.LoadAsync();
+        if (key is null) return "Save your OpenRouter key first.";
+        var started = DateTime.Now;
+        await using var client = new FishRealtimeClient(new WebSocketTransport(), Settings.ToRealtimeOptions(), Log.Write);
+        try
+        {
+            await client.ConnectAsync(key, CancellationToken.None);
+            var took = DateTime.Now - started;
+            Log.Write($"Live test: session ready in {took.TotalSeconds:0.0} s.");
+            return $"Connected to Fish in {took.TotalSeconds:0.0} s, then closed.";
+        }
+        catch (Exception ex) when (ex is RealtimeConnectException or RealtimeSetupException or System.Net.WebSockets.WebSocketException)
+        {
+            Log.Write("Live test failed: " + ex.Message);
+            return ex is RealtimeConnectException { Fatal: true } ? ex.Message + " Check the key and your OpenRouter credit." : ex.Message;
         }
     }
 
