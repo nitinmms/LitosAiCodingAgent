@@ -904,6 +904,105 @@ public sealed class RealtimeTests
         Assert.DoesNotContain(server.SentMessages, m => m.Contains("Tell the driver now"));
     }
 
+    // ---------- the driver's own "stand by", when the model doesn't call stand_by ----------
+
+    [Theory]
+    [InlineData("Okay, standby please.")]
+    [InlineData("स्टैंडबाय।")]
+    [InlineData("Okay, this is enough for now. Standby.")]
+    [InlineData("Okay, fine. You can go into standby.")]
+    [InlineData("Stand by")]
+    [InlineData("अब स्टैंड बाय करो")]
+    public void AsksToStandBy_RecognisesTheDriversWords(string said) => Assert.True(RealtimeDrive.AsksToStandBy(said));
+
+    [Theory]
+    [InlineData("What does standby mean?")]
+    [InlineData("Is the generator on standby at the office or did someone switch it off completely?")]
+    [InlineData("Put my phone on standby mode and then tell me the weather and the traffic and the news please")]
+    [InlineData("ठीक है। बढ़िया है।")]
+    [InlineData("")]
+    public void AsksToStandBy_LeavesOtherTalkAlone(string said) => Assert.False(RealtimeDrive.AsksToStandBy(said));
+
+    [Fact]
+    public async Task StandBy_SaidByTheDriver_ButNotCalledByTheModel_StillClosesAfterTheGoodbye()
+    {
+        var server = new FakeServer { Gemini = true };
+        await using var drive = new TestDrive(server, options: Gemini()).Start();
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+
+        server.Push("""{"serverContent":{"inputTranscription":{"text":"Okay, this is enough for now. Standby."}}}""");
+        drive.Audio.Playing = true; // "Okay, call me when you need me." — and no stand_by call
+        server.Push("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AAAA"}}]}}}""");
+        server.Push("""{"serverContent":{"turnComplete":true}}""");
+        await Task.Delay(1000);
+        Assert.False(server.Closed); // not mid-goodbye
+        drive.Audio.Playing = false;
+        await Wait.Until(() => server.Closed, "closes once the goodbye has played", 3000);
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Standby && drive.Io.WakeWaits == 2, "listening for the wake word again");
+    }
+
+    [Fact]
+    public async Task StandBy_OrdinaryTalk_DoesNotClose()
+    {
+        var server = new FakeServer { Gemini = true };
+        await using var drive = new TestDrive(server, options: Gemini()).Start();
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+        server.Push("""{"serverContent":{"inputTranscription":{"text":"What does standby mean?"}}}""");
+        server.Push("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AAAA"}}]}}}""");
+        server.Push("""{"serverContent":{"turnComplete":true}}""");
+        await Task.Delay(1500);
+        Assert.False(server.Closed);
+    }
+
+    // ---------- notices from Litos: said in a pause, or held for the next wake ----------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Notice_WhileTalking_IsHandedToTheModelInAPause(bool gemini)
+    {
+        var server = new FakeServer { Gemini = gemini };
+        await using var drive = new TestDrive(server, options: gemini ? Gemini() : null).Start();
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+
+        drive.Audio.Playing = true; // mid-reply: not now
+        drive.Drive.Notify("Your India Biennale photo PDF is ready.");
+        await Task.Delay(1500);
+        Assert.DoesNotContain(server.SentMessages, m => m.Contains("India Biennale"));
+
+        drive.Audio.Playing = false;
+        await Wait.Until(() => server.SentMessages.Any(m => m.Contains("India Biennale") && m.Contains("Tell the driver now")), "said in the pause", 4000);
+        Assert.Single(server.SentMessages, m => m.Contains("India Biennale")); // once
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Notice_WhileStandingBy_IsHeld_AndToldAtTheNextWake(bool gemini)
+    {
+        var server = new FakeServer { Gemini = gemini };
+        await using var drive = new TestDrive(server, options: gemini ? Gemini() : null).Start();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Standby, "standing by");
+
+        drive.Drive.Notify("india_biennale_purana_qila.pdf is saved on your phone.");
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+        var setup = server.SentMessages.First(m => m.Contains(gemini ? "\"setup\"" : "session.update"));
+        Assert.Contains("india_biennale_purana_qila.pdf", setup);
+        Assert.Contains("While you were standing by", setup);
+        await Wait.Until(() => server.SentMessages.Any(m => m.Contains("Tell the driver now")), "the model is prompted", 4000);
+
+        server.Push(gemini ? """{"toolCall":{"functionCalls":[{"id":"fc1","name":"stand_by"}]}}""" : """{"type":"response.function_call_arguments.done","call_id":"c1","name":"stand_by","arguments":"{}"}""");
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Standby && drive.Io.WakeWaits == 2, "standing by again", 3000);
+        var sentThen = server.SentMessages.Count;
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => server.Connects == 2 && drive.Drive.State == RealtimeState.Active, "wakes again");
+        Assert.DoesNotContain(server.SentMessages.Skip(sentThen), m => m.Contains("india_biennale_purana_qila.pdf")); // told once
+    }
+
     // ---------- what Litos remembers about the driver goes in the live model's instructions ----------
 
     [Theory]

@@ -207,6 +207,72 @@ public sealed class LitosLinkTests
         Assert.Equal(2, queue.Sent.Count(r => r.Type == VoiceRequestTypes.Checkpoint));
     }
 
+    // ---------- files and notices Litos sends on its own (send_to_phone, a background job finishing) ----------
+
+    static VoiceFile Pdf() => new("f1", "india_biennale.pdf", 15_965_819, "application/pdf", "https://bucket/f1", DateTimeOffset.UtcNow.AddDays(7));
+
+    [Fact]
+    public async Task Inbox_BetweenRequests_PassesOnFilesAndNotices_AndDropsLeftovers()
+    {
+        var queue = new FakeQueue();
+        var link = new LitosLink(queue, "phone-1", new JourneyLedger("journey-1234"), _ => { }) { InboxPoll = TimeSpan.FromMilliseconds(100) };
+        var files = new ConcurrentQueue<VoiceFile>();
+        var notices = new ConcurrentQueue<string>();
+        link.FileArrived += files.Enqueue;
+        link.NoticeArrived += notices.Enqueue;
+        using var stop = new CancellationTokenSource();
+        var running = link.RunInboxAsync(stop.Token);
+
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Say, "an-old-turn", 1, "a leftover"));
+        queue.Reply(VoiceReply.ForFile(Pdf()));
+        queue.Reply(VoiceReply.ForNotice("Your India Biennale photo PDF is ready."));
+        await Wait.Until(() => files.Count == 1 && notices.Count == 1, "file and notice passed on");
+        Assert.Equal("india_biennale.pdf", Assert.Single(files).Name);
+        Assert.Equal("Your India Biennale photo PDF is ready.", Assert.Single(notices));
+
+        await stop.CancelAsync();
+        await running.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task Ask_AFileArrivingMeanwhile_IsPassedOn_NotDropped()
+    {
+        var queue = new FakeQueue();
+        var link = new LitosLink(queue, "phone-1", new JourneyLedger("journey-1234"), _ => { });
+        VoiceFile? got = null;
+        link.FileArrived += f => got = f;
+        var answer = link.AskAsync("make the PDF", CancellationToken.None);
+        var request = await queue.NextRequestAsync();
+
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Ack, request.TurnId, 0, null));
+        queue.Reply(VoiceReply.ForFile(Pdf()));
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Say, request.TurnId, 1, "Sent it."));
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Done, request.TurnId, 2, null));
+
+        Assert.Equal("Sent it.", await answer);
+        Assert.Equal("f1", got?.FileId);
+    }
+
+    [Fact]
+    public async Task Inbox_WhileItRuns_AnAskStillGoesThrough()
+    {
+        var queue = new FakeQueue();
+        var link = new LitosLink(queue, "phone-1", new JourneyLedger("journey-1234"), _ => { }) { InboxPoll = TimeSpan.FromMilliseconds(200) };
+        using var stop = new CancellationTokenSource();
+        var running = link.RunInboxAsync(stop.Token);
+        await Task.Delay(100); // the inbox is mid-read
+
+        var answer = link.AskAsync("anything", CancellationToken.None);
+        var request = await queue.NextRequestAsync();
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Ack, request.TurnId, 0, null));
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Say, request.TurnId, 1, "Done."));
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Done, request.TurnId, 2, null));
+        Assert.Equal("Done.", await answer.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        await stop.CancelAsync();
+        await running.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
     sealed class FakeQueue : IPhoneQueue
     {
         readonly Channel<VoiceRequest> _requests = Channel.CreateUnbounded<VoiceRequest>();

@@ -206,6 +206,7 @@ public sealed class DriveHost
         CallWatcher? calls = null;
         SqsPhoneQueue? queue = null;
         Task checkpoints = Task.CompletedTask;
+        Task inbox = Task.CompletedTask;
         try
         {
             _detector ??= await LoadDetectorAsync();
@@ -226,6 +227,7 @@ public sealed class DriveHost
                     transcriber = new CallerTranscriber(ModelHttp, _ => LiveKeyStore.LoadAsync(RealtimeProvider.OpenRouter), Log.Write) { Model = model };
                 _transcriber = transcriber;
                 checkpoints = litos.RunCheckpointsAsync(TimeSpan.FromSeconds(60), stop.Token);
+                litos.FileArrived += Files.Offer; // downloaded into Download/Litos like a classic drive's
                 var link = litos;
                 _ = Task.Run(async () =>
                 {
@@ -272,12 +274,19 @@ public sealed class DriveHost
                 Changed?.Invoke();
             };
             _live = live;
+            if (litos is not null)
+            {
+                // Files and notices Litos sends between asks (a background job finishing, send_to_phone), standing by too.
+                litos.NoticeArrived += live.Notify;
+                Files.Announce = live.Notify;
+                inbox = litos.RunInboxAsync(stop.Token);
+            }
             buttons = new MediaButtons(_ctx, live.Press, Log.Write);
             buttons.Start();
             calls = new CallWatcher(_ctx, live.CallStarted, live.CallEnded, Log.Write);
             calls.Start();
             Log.Write($"Live drive started ({Settings.LiveModel} on {LiveProviders.Name(Settings.Provider)}, "
-                + (litos is null ? "not paired: no Litos tools" : "Litos on the PC available") + ", quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
+                + (litos is null ? "not paired: no Litos tools" : "Litos on the PC available") + $", quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
             await live.RunAsync(stop.Token);
         }
         catch (Exception ex)
@@ -287,10 +296,12 @@ public sealed class DriveHost
         }
         finally
         {
+            Files.Announce = null;
             calls?.Stop();
             calls?.Dispose();
             buttons?.Stop();
             io?.Dispose();
+            await inbox.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await checkpoints.WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); // the last save
             queue?.Dispose();
             _live = null;

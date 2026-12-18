@@ -10,9 +10,12 @@ namespace Litos.VoiceDrive.Core.Realtime;
 /// so Litos always knows what was said (the PC puts it in front of the request); returns what Litos said.</item>
 /// <item>checkpoints: the same conversation, saved to Litos's history between asks (<see cref="RunCheckpointsAsync"/>).</item>
 /// <item>the profile: at the start of a drive, what Litos remembers about the driver (<see cref="GetProfileAsync"/>).</item>
+/// <item>what Litos sends on its own: files (<see cref="FileArrived"/>) and notices, such as a background job finishing
+/// (<see cref="NoticeArrived"/>). They belong to no request, so <see cref="RunInboxAsync"/> keeps reading the queue between
+/// requests, standing by included, and every read passes them on.</item>
 /// </list>
-/// One request at a time; the live drive owns the replies queue while it runs, so replies to anything else are leftovers
-/// and are dropped.
+/// One request at a time; the live drive owns the replies queue while it runs, so any other reply is a leftover and is
+/// dropped.
 /// </summary>
 public sealed class LitosLink(IPhoneQueue queue, string deviceId, JourneyLedger ledger, Action<string> log, TimeProvider? clock = null)
 {
@@ -39,6 +42,88 @@ public sealed class LitosLink(IPhoneQueue queue, string deviceId, JourneyLedger 
     TaskCompletionSource<string?>? _profileDone;
 
     public JourneyLedger Ledger => ledger;
+
+    /// <summary>A file Litos sent to the phone (send_to_phone); raised on the reading thread.</summary>
+    public event Action<VoiceFile>? FileArrived;
+
+    /// <summary>A line Litos wants the driver to hear, not part of any request (a background job finished); raised on the reading thread.</summary>
+    public event Action<string>? NoticeArrived;
+
+    /// <summary>
+    /// How long one read waits while nothing else is using the queue. Short, because an ask that comes meanwhile waits for
+    /// it to end (an SQS long poll can't be cut short without losing what it would have returned).
+    /// </summary>
+    public TimeSpan InboxPoll { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Reads the replies queue for the whole drive while no ask, checkpoint or profile is, so files and notices from Litos
+    /// arrive whenever they are sent: mid-conversation, or while standing by.
+    /// </summary>
+    public async Task RunInboxAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                await _one.WaitAsync(ct);
+                try
+                {
+                    await ReceiveAsync(InboxPoll, ct); // anything left over after the files and notices is dropped
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    log($"Reading Litos's messages failed ({ex.GetType().Name}); trying again.");
+                    await Task.Delay(TimeSpan.FromSeconds(5), _clock, ct);
+                }
+                finally
+                {
+                    _one.Release();
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(50), _clock, ct); // lets a waiting ask in
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    /// <summary>Takes the files and notices out of a batch and passes them on; the rest are returned.</summary>
+    IReadOnlyList<VoiceReply> TakeUnsolicited(IReadOnlyList<VoiceReply> replies)
+    {
+        if (!replies.Any(r => r.Type is VoiceReplyTypes.File or VoiceReplyTypes.Notice)) return replies;
+        var rest = new List<VoiceReply>(replies.Count);
+        foreach (var reply in replies)
+        {
+            try
+            {
+                switch (reply.Type)
+                {
+                    case VoiceReplyTypes.File:
+                        if (reply.File is { } file)
+                        {
+                            log($"File from Litos: {file.Name} ({file.Size:N0} bytes).");
+                            FileArrived?.Invoke(file);
+                        }
+                        break;
+                    case VoiceReplyTypes.Notice:
+                        if (!string.IsNullOrWhiteSpace(reply.Text))
+                        {
+                            log($"Notice from Litos: {reply.Text}");
+                            NoticeArrived?.Invoke(reply.Text.Trim());
+                        }
+                        break;
+                    default:
+                        rest.Add(reply);
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                log($"Taking Litos's {reply.Type} failed: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+        return rest;
+    }
 
     /// <summary>
     /// What Litos remembers about the driver, or null (memory has nothing, memory is off on the PC, or no answer). Doesn't
@@ -273,9 +358,12 @@ public sealed class LitosLink(IPhoneQueue queue, string deviceId, JourneyLedger 
         }
     }
 
-    /// <summary>One poll of at most <paramref name="within"/> (never more than SQS's 20 s); the profile's replies are taken out.</summary>
+    /// <summary>
+    /// One poll of at most <paramref name="within"/> (never more than SQS's 20 s); files, notices and the profile's replies
+    /// are taken out.
+    /// </summary>
     async Task<IReadOnlyList<VoiceReply>> ReceiveAsync(TimeSpan within, CancellationToken ct) =>
-        TakeProfileReplies(await queue.ReceiveAsync(within > TimeSpan.FromSeconds(20) ? TimeSpan.FromSeconds(20) : within, ct));
+        TakeProfileReplies(TakeUnsolicited(await queue.ReceiveAsync(within > TimeSpan.FromSeconds(20) ? TimeSpan.FromSeconds(20) : within, ct)));
 
     static string Clip(string text) => text.Length <= MaxAnswerChars ? text : text[..MaxAnswerChars] + "…";
 }

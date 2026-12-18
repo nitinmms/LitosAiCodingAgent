@@ -71,8 +71,15 @@ public sealed class RealtimeDrive
     TaskCompletionSource _callOver = Done();
     TaskCompletionSource _callStarted = NewSignal();
     volatile bool _interruptRequested;
-    /// <summary>Litos's answers that came after their session closed (the driver said "stand by"): told at the next wake.</summary>
-    readonly System.Collections.Concurrent.ConcurrentQueue<(string Task, string Answer)> _held = new();
+    /// <summary>
+    /// What came for the driver while no session was open, as instructions for the next one: Litos's answers that came
+    /// after their session closed (the driver said "stand by"), and Litos's notices. Told at the next wake.
+    /// </summary>
+    readonly System.Collections.Concurrent.ConcurrentQueue<string> _held = new();
+
+    /// <summary>The open session's notices from Litos, said at its next pause; null while no session is open. Under <see cref="_gate"/>.</summary>
+    System.Collections.Concurrent.ConcurrentQueue<string>? _liveNotices;
+    volatile bool _standByHeard;
 
     /// <param name="newSession">Makes the session for the options' provider; usually <see cref="RealtimeSessionBase.Create"/> over a WebSocket.</param>
     /// <param name="apiKey">The saved key for a provider, or null.</param>
@@ -155,6 +162,55 @@ public sealed class RealtimeDrive
         lock (_gate) _callOver.TrySetResult();
     }
 
+    /// <summary>
+    /// A line from Litos for the driver that belongs to no question (a background job finished, a file arrived): said at
+    /// the open session's next pause, or, standing by, at the next wake. Any thread.
+    /// </summary>
+    public void Notify(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        text = text.Trim();
+        lock (_gate)
+        {
+            if (_liveNotices is { } live)
+            {
+                live.Enqueue(text);
+                return;
+            }
+        }
+        _held.Enqueue(HeldNotice(text));
+        _log("Litos's message is held until you wake it again.");
+        Changed?.Invoke();
+    }
+
+    static string HeldNotice(string text) => $"While you were standing by, Litos on the PC sent this for the driver: \"{text}\"";
+
+    /// <summary>
+    /// The driver asking it to stand by, by their own words: a short utterance ending in "stand by" (English or Hindi).
+    /// The backup for when the model says its goodbye but doesn't call stand_by. Kept narrow on purpose: closing by
+    /// mistake costs a wake word, staying on costs only a minute of quiet.
+    /// </summary>
+    public static bool AsksToStandBy(string? said)
+    {
+        if (string.IsNullOrWhiteSpace(said)) return false;
+        var words = System.Text.RegularExpressions.Regex.Matches(said.ToLowerInvariant(), @"[\p{L}\p{M}\p{N}]+")
+            .Select(m => m.Value).ToList();
+        if (words.Count is 0 or > 10) return false;
+        var joined = new List<string>(); // "stand by" and "स्टैंड बाय" as one word
+        for (var i = 0; i < words.Count; i++)
+        {
+            if (i + 1 < words.Count && (words[i], words[i + 1]) is ("stand", "by") or ("स्टैंड", "बाय") or ("स्टेंड", "बाय"))
+            {
+                joined.Add("standby");
+                i++;
+            }
+            else joined.Add(words[i]);
+        }
+        while (joined.Count > 0 && joined[^1] is "please" or "now" or "जी" or "प्लीज" or "प्लीज़" or "करो" or "करें" or "करिए" or "हो" or "जाओ" or "जाइए" or "mode" or "मोड" or "में")
+            joined.RemoveAt(joined.Count - 1);
+        return joined.Count > 0 && joined[^1] is "standby" or "स्टैंडबाय" or "स्टेंडबाय";
+    }
+
     bool OnCall { get { lock (_gate) return !_callOver.Task.IsCompleted; } }
 
     public async Task RunAsync(CancellationToken ct)
@@ -218,8 +274,7 @@ public sealed class RealtimeDrive
         if (held.Length > 0)
             options = options with
             {
-                Instructions = options.Instructions + " " + string.Join(" ", held.Select(h =>
-                    $"While you were standing by, Litos answered the driver's earlier request \"{h.Task}\": \"{h.Answer}\" Tell the driver this first, briefly."))
+                Instructions = options.Instructions + " " + string.Join(" ", held.Select(h => h + " Tell the driver this first, briefly."))
             };
         var wakeAt = _clock.GetTimestamp();
         SetState(RealtimeState.Connecting);
@@ -349,12 +404,18 @@ public sealed class RealtimeDrive
     async Task<string> ConverseAsync(IRealtimeSession client, IRealtimeAudio audio, RealtimeOptions options, StreamClock stream, bool hasHeld, CancellationToken ct)
     {
         var inbox = new AskInbox();
+        var notices = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        lock (_gate) _liveNotices = notices;
+        _standByHeard = false;
         try
         {
-            return await ConverseCoreAsync(client, audio, options, stream, inbox, hasHeld, ct);
+            return await ConverseCoreAsync(client, audio, options, stream, inbox, notices, hasHeld, ct);
         }
         finally
         {
+            // Notices not yet said wait for the next wake.
+            lock (_gate) _liveNotices = null;
+            while (notices.TryDequeue(out var notice)) _held.Enqueue(HeldNotice(notice));
             // Asks still running carry on (to the end of the drive): their answers are held for the next wake, as is
             // any answer that came but wasn't handed over.
             lock (inbox)
@@ -374,12 +435,13 @@ public sealed class RealtimeDrive
 
     void Hold(string task, string answer)
     {
-        _held.Enqueue((task, answer));
+        _held.Enqueue($"While you were standing by, Litos answered the driver's earlier request \"{task}\": \"{answer}\"");
         _log("Litos's answer is held until you wake it again.");
         Changed?.Invoke();
     }
 
-    async Task<string> ConverseCoreAsync(IRealtimeSession client, IRealtimeAudio audio, RealtimeOptions options, StreamClock stream, AskInbox inbox, bool hasHeld, CancellationToken ct)
+    async Task<string> ConverseCoreAsync(IRealtimeSession client, IRealtimeAudio audio, RealtimeOptions options, StreamClock stream, AskInbox inbox,
+        System.Collections.Concurrent.ConcurrentQueue<string> notices, bool hasHeld, CancellationToken ct)
     {
         var pendingAsks = 0;
         var results = inbox.Results;
@@ -406,6 +468,7 @@ public sealed class RealtimeDrive
             if (text.Length == 0) return;
             Ledger?.Add("user", text);
             Heard?.Invoke(text);
+            if (AsksToStandBy(text)) _standByHeard = true;
         }
         var replyText = new Dictionary<string, string>(); // a reply's words, recorded once it ends (and whether it was cut off)
         long? speechStartMs = null;
@@ -511,8 +574,9 @@ public sealed class RealtimeDrive
                         }, () => Interlocked.Decrement(ref pendingAsks), ct);
                         break;
                     case RealtimeEvent.FunctionCall call when call.Name == RealtimeTools.StandBy:
+                        _standByHeard = false;
+                        if (standByAt is null) _log("You asked it to stand by: closing once it has finished speaking.");
                         standByAt = _clock.GetTimestamp();
-                        _log("You asked it to stand by: closing once it has finished speaking.");
                         break;
                     case RealtimeEvent.FunctionCall call:
                         // A tool this session doesn't have: answer so the model isn't left waiting.
@@ -569,6 +633,26 @@ public sealed class RealtimeDrive
                 toneDue = _clock.GetTimestamp() + (long)(WorkingToneEvery.TotalSeconds * _clock.TimestampFrequency);
             }
 
+            // The driver said "stand by" but the model didn't call stand_by (it does say its goodbye): the same close.
+            if (_standByHeard)
+            {
+                _standByHeard = false;
+                if (standByAt is null)
+                {
+                    standByAt = _clock.GetTimestamp();
+                    _log("You said stand by: closing once it has finished speaking.");
+                }
+            }
+
+            // A notice from Litos (a background job finished, a file arrived): said in a real pause, never over the driver
+            // or a reply, and not while closing.
+            if (!notices.IsEmpty && pause && standByAt is null && results.IsEmpty && resultSentAt is null && notices.TryDequeue(out var notice))
+            {
+                client.SendNote($"Litos on the PC just sent this for the driver: \"{notice}\" Tell the driver now, briefly.");
+                lastActivity = _clock.GetTimestamp();
+                _log("Litos's message handed to the model.");
+            }
+
             // "Stand by": the goodbye plays out, then the session closes and the wake word is listened for again.
             if (standByAt is { } asked && !callerSpeaking)
             {
@@ -595,7 +679,7 @@ public sealed class RealtimeDrive
 
             // §5.5: quiet only counts with nobody speaking, no reply under way and nothing left to play. The silence the
             // microphone keeps streaming doesn't count as activity.
-            var busy = callerSpeaking || responseActive || audio.IsPlaying || Volatile.Read(ref pendingAsks) > 0 || !results.IsEmpty || resultSentAt is not null;
+            var busy = callerSpeaking || responseActive || audio.IsPlaying || Volatile.Read(ref pendingAsks) > 0 || !results.IsEmpty || resultSentAt is not null || !notices.IsEmpty;
             if (busy) quietSince = null;
             else quietSince ??= _clock.GetTimestamp();
             if (quietSince is { } q && _clock.GetElapsedTime(q) >= options.IdleTimeout)
@@ -630,6 +714,7 @@ public sealed class RealtimeDrive
             }
             if (seq is { } s) Ledger!.Fill(s, text);
             if (!string.IsNullOrWhiteSpace(text)) Heard?.Invoke(text.Trim());
+            if (AsksToStandBy(text)) _standByHeard = true;
         }, CancellationToken.None);
     }
 
