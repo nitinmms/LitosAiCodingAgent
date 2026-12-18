@@ -29,8 +29,27 @@ public interface IRealtimeSession : IAsyncDisposable
     /// <summary>Queues microphone audio (PCM16 mono at the session's sample rate). Never blocks.</summary>
     void SendAudio(ReadOnlySpan<byte> pcm);
 
-    /// <summary>The result of a function call, sent once per call; the model carries on by itself.</summary>
+    /// <summary>The result of a function call, sent once per call.</summary>
     void SendFunctionOutput(string callId, string name, string output);
+
+    /// <summary>
+    /// True when the provider itself fits a late tool result into the conversation (Gemini's non-blocking functions with
+    /// WHEN_IDLE scheduling), so it can be sent the moment it's ready. False when the app must wait for a pause, send
+    /// it, and ask for a reply (<see cref="RequestResponse"/>) if the model doesn't carry on by itself (OpenRouter).
+    /// </summary>
+    bool SchedulesToolResults { get; }
+
+    /// <summary>Asks the model to speak now (after a tool result arrived in a pause). A no-op where the provider schedules results.</summary>
+    void RequestResponse();
+
+    /// <summary>
+    /// Gives the model a note as a user turn and asks it to speak now (an answer from Litos that arrived while it was
+    /// standing by). Not the driver's words: the note says what to tell them.
+    /// </summary>
+    void SendNote(string text);
+
+    /// <summary>The provider sends the caller's words as <see cref="RealtimeEvent.InputTranscript"/> (Gemini); otherwise the app transcribes them itself.</summary>
+    bool TranscribesCaller { get; }
 
     /// <summary>Why the session ended, once <see cref="Events"/> has completed.</summary>
     string? CloseReason { get; }
@@ -95,6 +114,27 @@ public abstract class RealtimeSessionBase : IRealtimeSession
     protected abstract string AudioMessage(ReadOnlySpan<byte> pcm);
 
     protected abstract string FunctionOutputMessage(string callId, string name, string output);
+
+    public abstract bool SchedulesToolResults { get; }
+
+    public abstract bool TranscribesCaller { get; }
+
+    /// <summary>The message that makes the model reply now, or null where there is none.</summary>
+    protected virtual string? ResponseRequestMessage => null;
+
+    public void RequestResponse()
+    {
+        if (ResponseRequestMessage is { } message && Volatile.Read(ref _disposed) == 0) _outbox.Writer.TryWrite(message);
+    }
+
+    /// <summary>The messages that put a note to the model as a user turn and make it reply.</summary>
+    protected abstract IEnumerable<string> NoteMessages(string text);
+
+    public void SendNote(string text)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        foreach (var message in NoteMessages(text)) _outbox.Writer.TryWrite(message);
+    }
 
     /// <summary>The next message during the handshake; throws if the server closes first.</summary>
     protected async Task<string> ReceiveDuringSetupAsync(CancellationToken ct) =>
@@ -217,4 +257,27 @@ public sealed class OpenRouterRealtimeSession(IRealtimeTransport transport, Real
     protected override string AudioMessage(ReadOnlySpan<byte> pcm) => RealtimeProtocol.AppendAudio(pcm);
 
     protected override string FunctionOutputMessage(string callId, string name, string output) => RealtimeProtocol.FunctionOutput(callId, output);
+
+    /// <summary>OpenAI Realtime has no scheduling: a result sent mid-reply can be half-used and dropped (live probe, 2026-12-18).</summary>
+    public override bool SchedulesToolResults => false;
+
+    /// <summary>OpenRouter refuses audio.input.transcription (live probe, 2026-12-18).</summary>
+    public override bool TranscribesCaller => false;
+
+    protected override string? ResponseRequestMessage => """{"type":"response.create"}""";
+
+    protected override IEnumerable<string> NoteMessages(string text) =>
+    [
+        new System.Text.Json.Nodes.JsonObject
+        {
+            ["type"] = "conversation.item.create",
+            ["item"] = new System.Text.Json.Nodes.JsonObject
+            {
+                ["type"] = "message",
+                ["role"] = "user",
+                ["content"] = new System.Text.Json.Nodes.JsonArray(new System.Text.Json.Nodes.JsonObject { ["type"] = "input_text", ["text"] = text }),
+            },
+        }.ToJsonString(),
+        """{"type":"response.create"}""",
+    ];
 }

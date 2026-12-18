@@ -40,6 +40,13 @@ public sealed record VoiceRequest(
     public static VoiceRequest ForCheckpoint(string deviceId, string sessionId, string turnId, VoiceCheckpoint checkpoint, DateTimeOffset sentAt) =>
         new(VoiceProtocol.Version, VoiceRequestTypes.Checkpoint, deviceId, sessionId, turnId, null, sentAt, Checkpoint: checkpoint);
 
+    /// <summary>
+    /// Live mode, at the start of a drive: what Litos remembers about the driver, for the live model's instructions.
+    /// Answered with an ack, then one say with the facts (none when memory has nothing), then done.
+    /// </summary>
+    public static VoiceRequest Profile(string deviceId, string sessionId, string turnId, DateTimeOffset sentAt) =>
+        new(VoiceProtocol.Version, VoiceRequestTypes.Profile, deviceId, sessionId, turnId, null, sentAt);
+
     public static VoiceRequest Turn(string deviceId, string sessionId, string turnId, string text, DateTimeOffset sentAt) =>
         new(VoiceProtocol.Version, VoiceRequestTypes.Turn, deviceId, sessionId, turnId, text, sentAt);
 
@@ -61,6 +68,7 @@ public static class VoiceRequestTypes
     public const string Ask = "ask";
     public const string Recall = "recall";
     public const string Checkpoint = "checkpoint";
+    public const string Profile = "profile";
 }
 
 /// <summary>

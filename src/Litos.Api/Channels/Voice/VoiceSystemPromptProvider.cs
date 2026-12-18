@@ -1,5 +1,6 @@
 using Litos.Agent.Session;
 using Litos.Agent.Tools;
+using Litos.VoiceDrive.Contracts;
 
 namespace Litos.Api.Channels.Voice;
 
@@ -27,14 +28,33 @@ public sealed class VoiceSystemPromptProvider(ISystemPromptProvider inner) : ISy
         - Write Hindi words in Devanagari script, not Latin letters: the phone's text-to-speech voice reads Devanagari correctly but mispronounces Romanised Hindi. English words and names can stay in English letters.
         """;
 
+    /// <summary>
+    /// For an <c>ask</c> from live mode (session <c>ask-…</c>): the car's live voice model sends the request on the
+    /// driver's behalf and retells the answer itself, waiting up to a minute (docs/ReadMe_VoiceDrive_S2S.md).
+    /// </summary>
+    public const string LiveAskGuidelines =
+        """
+        Live-mode request:
+        - This request comes from the live voice assistant in the user's car, on the driver's behalf. It reads your answer and retells it to the driver in its own words, in their language.
+        - Answer with the facts it needs: two to four short plain sentences, no lists, headings, tables, code or links. Give dates, names and numbers exactly.
+        - When checking a fact, say how sure you are only if you aren't.
+        - You can't ask the driver anything back. If the request is ambiguous, pick the likeliest meaning and say what you assumed.
+        - The assistant waits about a minute. For anything that will take longer (making a file, a long search, many files), use start_background_job and answer that it has started and the driver will be told when it's ready.
+        - Write in English unless the request is in another language.
+        """;
+
     public async Task<SystemPromptSections?> BuildAsync(ToolRegistry tools, string? workingDirectory, CancellationToken ct)
     {
         var sections = await inner.BuildAsync(tools, workingDirectory, ct);
         if (sections is null || ChannelContext.Current != VoiceSessionDriver.ChannelName)
             return sections;
 
-        // A background job runs in the voice channel (for its tools) but nobody hears it while it works.
-        var guidelines = ChannelContext.Owner == VoiceJobs.Owner ? VoiceJobs.Guidelines : VoiceGuidelines;
+        // A background job runs in the voice channel (for its tools) but nobody hears it while it works; a live-mode
+        // ask is read by the car's live model, which retells it, not by the phone's text-to-speech.
+        var guidelines = ChannelContext.Owner == VoiceJobs.Owner ? VoiceJobs.Guidelines
+            : ChannelContext.SessionId is { } session && LiveMemory.IsHousekeeping(session) ? LiveMemory.Guidelines
+            : ChannelContext.SessionId?.StartsWith(VoiceProtocol.LiveSessionPrefix, StringComparison.Ordinal) == true ? LiveAskGuidelines
+            : VoiceGuidelines;
         return sections with { Guidelines = $"{sections.Guidelines}\n\n{guidelines}" };
     }
 }

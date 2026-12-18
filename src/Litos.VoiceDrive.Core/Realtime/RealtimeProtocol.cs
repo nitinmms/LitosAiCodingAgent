@@ -24,7 +24,23 @@ public sealed record RealtimeOptions
         ? new(GeminiLiveSession.Endpoint)
         : new($"wss://openrouter.ai/api/alpha/realtime?model={Uri.EscapeDataString(Model)}");
 
+    /// <summary>The persona and manner. Tool guidance is added to it by <see cref="FullInstructions"/>.</summary>
     public string Instructions { get; init; } = DefaultInstructions;
+
+    /// <summary>
+    /// Let the model look things up with Google Search while talking. Only Gemini Live directly offers it; other
+    /// providers ignore it. If the model refuses it at setup, the session is opened again without it.
+    /// </summary>
+    public bool GoogleSearch { get; init; } = true;
+
+    /// <summary>Offer the ask_litos tool (the phone is paired with Litos on the PC). Set by the drive, not by the user.</summary>
+    public bool AskLitos { get; init; }
+
+    /// <summary>Whether this session actually has Google Search: asked for, and on a provider that has it.</summary>
+    public bool HasGoogleSearch => GoogleSearch && Provider == RealtimeProvider.Gemini;
+
+    /// <summary>The instructions as sent: <see cref="Instructions"/> plus when to use which tool, or, with none, not to guess.</summary>
+    public string FullInstructions => Instructions + " " + RealtimeTools.Guidance(this);
 
     /// <summary>PCM16 mono, both ways. Fish accepts 8–48 kHz; 24 kHz is its default.</summary>
     public int SampleRate { get; init; } = 24000;
@@ -48,30 +64,132 @@ public sealed record RealtimeOptions
     public TimeSpan MaxSession { get; init; } = TimeSpan.FromMinutes(28);
 
     /// <summary>
-    /// Price per connected hour, for models billed by session time; null for models billed by tokens, whose cost
-    /// only the provider's usage page knows. Defaults to OpenRouter's listed price for the model (2026-12-18).
+    /// Price per connected hour for a model billed by session time, as the provider's API states it (the app reads it
+    /// from OpenRouter's model list); null for a model billed by tokens or with no stated price, whose cost only the
+    /// provider's usage page knows.
     /// </summary>
     public decimal? UsdPerHour { get; init; }
 
-    /// <summary><see cref="UsdPerHour"/> if set, else the listed per-time price of the model, else null.</summary>
-    public decimal? HourlyPrice => UsdPerHour ?? (Provider == RealtimeProvider.OpenRouter && TimePricedModels.TryGetValue(Model, out var price) ? price : null);
-
-    /// <summary>OpenRouter's speech-to-speech models priced by connected time, per hour, as listed on 2026-12-18.</summary>
-    public static IReadOnlyDictionary<string, decimal> TimePricedModels { get; } = new Dictionary<string, decimal>
-    {
-        [FishModel] = 1.20m,
-        ["openai/gpt-live-1"] = 3.00m,
-        ["x-ai/grok-voice"] = 4.80m,
-        ["elevenlabs/realtime-v1-mini"] = 4.80m,
-        ["google/gemini-live-duplex-1"] = 5.40m,
-    };
+    /// <summary>The per-hour price, if known (<see cref="UsdPerHour"/>).</summary>
+    public decimal? HourlyPrice => UsdPerHour;
 
     public const string DefaultInstructions =
         "You are Litos, a friendly, concise companion talking to a driver in their car. "
         + "Reply in the language the driver uses: English, Hindi or a Hinglish mix. "
         + "Keep replies short and easy to follow by ear: no lists, no markdown, no long numbers unless asked. "
-        + "Do not repeat a greeting when the conversation resumes. Never control the vehicle. "
-        + "If you don't know something current, say so instead of guessing.";
+        + "Do not repeat a greeting when the conversation resumes. Never control the vehicle.";
+}
+
+/// <summary>
+/// The tools a live session offers, the same for every provider apart from Google Search (Gemini only): ask_litos
+/// hands a request to Litos on the user's PC, and is also the fallback for facts when search is missing or unclear.
+/// </summary>
+public static class RealtimeTools
+{
+    public const string AskLitos = "ask_litos";
+    public const string StandBy = "stand_by";
+
+    const string StandByDescription =
+        "Close the conversation until the driver says the wake word again. Use it when the driver tells you to stand by, "
+        + "hang on, be quiet, go to sleep, or that's all for now.";
+
+    const string StandByGuidance =
+        "When the driver tells you to stand by, hang on, be quiet, go to sleep or that's all for now, say a very short "
+        + "goodbye such as \"Okay, call me when you need me\", then call stand_by.";
+
+    const string AskLitosDescription =
+        "Hand a request to Litos, the user's AI agent on their PC. Use it for tasks on the PC, the user's files, email, "
+        + "calendar or earlier conversations, and to check facts you couldn't confirm. Returns Litos's answer as text.";
+
+    const string TaskDescription = "The full request in plain words, with any names, dates or details the driver gave.";
+
+    public static string Guidance(RealtimeOptions options)
+    {
+        var search = options.HasGoogleSearch;
+        if (!search && !options.AskLitos) return "If you don't know something current or aren't sure of a fact, say so instead of guessing. " + StandByGuidance;
+        var lines = new List<string>();
+        if (search) lines.Add("For facts, dates, names, numbers and anything current, check with Google Search before answering.");
+        if (options.AskLitos)
+        {
+            lines.Add("Litos on the user's PC can do tasks, read their files and email, and remembers earlier conversations: call ask_litos for those.");
+            lines.Add(search
+                ? "If Google Search doesn't give a clear answer, call ask_litos instead of guessing."
+                : "If you aren't sure of a fact, a date or anything current, call ask_litos instead of guessing.");
+            lines.Add("When you call ask_litos, say once, in a few words, that you're checking; Litos can take up to a minute. Meanwhile carry on the conversation normally and don't keep saying you're waiting.");
+            lines.Add("When Litos's answer arrives, tell the driver at the next natural moment, briefly and in their language, even if the conversation has moved on.");
+        }
+        else lines.Add("If search doesn't give a clear answer, say you aren't sure instead of guessing.");
+        lines.Add(StandByGuidance);
+        return string.Join(" ", lines);
+    }
+
+    /// <summary>OpenRouter's (OpenAI Realtime) tool list.</summary>
+    public static JsonArray OpenRouter(RealtimeOptions options)
+    {
+        var tools = new JsonArray();
+        if (options.AskLitos)
+            tools.Add(new JsonObject
+            {
+                ["type"] = "function",
+                ["name"] = AskLitos,
+                ["description"] = AskLitosDescription,
+                ["parameters"] = new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = new JsonObject { ["task"] = new JsonObject { ["type"] = "string", ["description"] = TaskDescription } },
+                    ["required"] = new JsonArray("task"),
+                },
+            });
+        tools.Add(new JsonObject
+        {
+            ["type"] = "function",
+            ["name"] = StandBy,
+            ["description"] = StandByDescription,
+            ["parameters"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() },
+        });
+        return tools;
+    }
+
+    /// <summary>Gemini Live's tool list: Google Search and/or the ask_litos function declaration.</summary>
+    public static JsonArray Gemini(RealtimeOptions options)
+    {
+        var tools = new JsonArray();
+        if (options.HasGoogleSearch) tools.Add(new JsonObject { ["googleSearch"] = new JsonObject() });
+        var functions = new JsonArray();
+        if (options.AskLitos)
+            functions.Add(new JsonObject
+            {
+                ["name"] = AskLitos,
+                ["description"] = AskLitosDescription,
+                // The conversation goes on while Litos works (blocking calls lost the result when talked over).
+                ["behavior"] = "NON_BLOCKING",
+                ["parameters"] = new JsonObject
+                {
+                    ["type"] = "OBJECT",
+                    ["properties"] = new JsonObject { ["task"] = new JsonObject { ["type"] = "STRING", ["description"] = TaskDescription } },
+                    ["required"] = new JsonArray("task"),
+                },
+            });
+        // No parameters: Gemini takes a declaration without them. Never answered: the session closes instead.
+        functions.Add(new JsonObject { ["name"] = StandBy, ["description"] = StandByDescription });
+        tools.Add(new JsonObject { ["functionDeclarations"] = functions });
+        return tools;
+    }
+
+    /// <summary>The task out of ask_litos's arguments (<c>{"task":"…"}</c>), or null if there is none.</summary>
+    public static string? TaskOf(string arguments)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("task", out var task)
+                && task.ValueKind == JsonValueKind.String && task.GetString() is { } text && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
 }
 
 /// <summary>One server event, parsed. Audio arrives already decoded.</summary>
@@ -90,6 +208,8 @@ public abstract record RealtimeEvent
     /// <summary>Words the caller said, as the provider transcribed them (Gemini does; OpenRouter doesn't). May come in pieces.</summary>
     public sealed record InputTranscript(string Text) : RealtimeEvent;
     public sealed record FunctionCall(string CallId, string Name, string Arguments) : RealtimeEvent;
+    /// <summary>The model looked something up on Google (Gemini only); each query is billed once the free allowance is used.</summary>
+    public sealed record SearchUsed(IReadOnlyList<string> Queries) : RealtimeEvent;
     /// <summary><paramref name="Status"/> is completed, cancelled, failed or incomplete; a barge-in gives cancelled/turn_detected.</summary>
     public sealed record ResponseDone(string? ResponseId, string Status, string? Reason) : RealtimeEvent;
     public sealed record Error(string? Code, string Message, string? Param) : RealtimeEvent;
@@ -104,14 +224,14 @@ public static class RealtimeProtocol
     /// The session.update sent once after session.created. It never has audio.input.transcription: OpenRouter answers
     /// that with unsupported_option and then applies none of the update (live probe, 2026-12-18).
     /// </summary>
-    public static string SessionUpdate(RealtimeOptions options, JsonArray? tools = null)
+    public static string SessionUpdate(RealtimeOptions options)
     {
         var output = new JsonObject { ["format"] = Format(options.SampleRate) };
         if (options.Voice is { } voice) output["voice"] = voice;
         var session = new JsonObject
         {
             ["type"] = "realtime",
-            ["instructions"] = options.Instructions,
+            ["instructions"] = options.FullInstructions,
             ["output_modalities"] = new JsonArray("audio"),
             ["tool_choice"] = "auto",
             ["audio"] = new JsonObject
@@ -129,7 +249,7 @@ public static class RealtimeProtocol
                 },
                 ["output"] = output,
             },
-            ["tools"] = tools ?? new JsonArray(),
+            ["tools"] = RealtimeTools.OpenRouter(options),
         };
         // Fish's own settings, only for Fish: another model would refuse them, and a refused option drops the whole update.
         if (options.IsFish)

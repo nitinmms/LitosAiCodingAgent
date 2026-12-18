@@ -67,6 +67,11 @@ public sealed class DriveHost
     /// <summary>Live mode's figures for the current (or last) live drive: speed and estimated cost.</summary>
     public RealtimeStats? LiveStats { get; private set; }
 
+    CallerTranscriber? _transcriber;
+
+    /// <summary>What transcribing the driver's words has cost this drive (OpenRouter models only), or null if none.</summary>
+    public decimal? TranscriptionUsd => _transcriber is { SpentUsd: > 0 } t ? t.SpentUsd : null;
+
     public IReadOnlyList<TranscriptLine> Transcript { get { lock (_gate) return _transcript.ToArray(); } }
 
     /// <summary>Raised on any thread when anything the screens show has changed.</summary>
@@ -118,7 +123,7 @@ public sealed class DriveHost
     /// <summary>Starts the foreground service, which calls <see cref="RunDriveAsync"/>. Must be called while the app is on screen.</summary>
     public void StartDrive()
     {
-        if (Driving || (Pairing is null && !Settings.Live)) return; // live mode needs no PC yet (the car check)
+        if (Driving || (Pairing is null && !Settings.Live)) return; // live mode works without a PC (it just can't ask Litos)
         Driving = true;
         LastProblem = null;
         Changed?.Invoke();
@@ -187,9 +192,10 @@ public sealed class DriveHost
     }
 
     /// <summary>
-    /// Live mode (docs/ReadMe_VoiceDrive_S2S.md, car check): the same wake word, car link, buttons and call handling as
-    /// a classic drive, but a live conversation with the chosen model (OpenRouter or Gemini), opened on the wake word and closed after a
-    /// quiet minute. No PC involved yet.
+    /// Live mode (docs/ReadMe_VoiceDrive_S2S.md): the same wake word, car link, buttons and call handling as a classic
+    /// drive, but a live conversation with the chosen model (OpenRouter or Gemini), opened on the wake word and closed
+    /// after a quiet minute or when the driver says "stand by". When paired, it asks Litos on the PC for tasks and facts,
+    /// keeps Litos up to date with the conversation, and starts with what Litos remembers about the driver.
     /// </summary>
     async Task RunLiveDriveAsync()
     {
@@ -198,13 +204,50 @@ public sealed class DriveHost
         AndroidVoiceIo? io = null;
         MediaButtons? buttons = null;
         CallWatcher? calls = null;
+        SqsPhoneQueue? queue = null;
+        Task checkpoints = Task.CompletedTask;
         try
         {
             _detector ??= await LoadDetectorAsync();
             io = new AndroidVoiceIo(_ctx, _detector, _car, () => Settings, Log.Write);
+            // Paired with the PC: the live model can hand requests to Litos (ask_litos), also its fallback for facts.
+            // The conversation is recorded for Litos (with every ask, and saved every minute) and, for models that
+            // don't transcribe the driver, the driver's turns are transcribed beside it.
+            LitosLink? litos = null;
+            JourneyLedger? ledger = null;
+            CallerTranscriber? transcriber = null;
+            string? profile = null; // what Litos remembers about the driver, once it has answered
+            if (Pairing is { } pairing)
+            {
+                queue = new SqsPhoneQueue(pairing);
+                ledger = new JourneyLedger(Guid.NewGuid().ToString("N"));
+                litos = new LitosLink(queue, pairing.DeviceId, ledger, Log.Write);
+                if (TranscriptionModel(Settings) is { } model)
+                    transcriber = new CallerTranscriber(ModelHttp, _ => LiveKeyStore.LoadAsync(RealtimeProvider.OpenRouter), Log.Write) { Model = model };
+                _transcriber = transcriber;
+                checkpoints = litos.RunCheckpointsAsync(TimeSpan.FromSeconds(60), stop.Token);
+                var link = litos;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        profile = await link.GetProfileAsync(stop.Token);
+                    }
+                    catch (System.OperationCanceledException)
+                    {
+                    }
+                });
+            }
             var live = new RealtimeDrive(io, () => new AndroidRealtimeAudio(24000, Log.Write),
                 o => RealtimeSessionBase.Create(o, new WebSocketTransport(), Log.Write),
-                (provider, _) => LiveKeyStore.LoadAsync(provider), () => Settings.ToRealtimeOptions(), Log.Write);
+                (provider, _) => LiveKeyStore.LoadAsync(provider), LiveOptions, Log.Write)
+            {
+                AskLitos = litos is null ? null : litos.AskAsync,
+                Ledger = ledger,
+                TranscribeCaller = transcriber is null ? null : (pcm, ct) => transcriber.TranscribeAsync(pcm, 24000, ct),
+                OwnTranscriptionOnly = Settings.LiveTranscriber != LiveTranscribers.Auto,
+                DriverProfile = () => profile,
+            };
             live.Changed += () =>
             {
                 State = live.State switch
@@ -233,7 +276,8 @@ public sealed class DriveHost
             buttons.Start();
             calls = new CallWatcher(_ctx, live.CallStarted, live.CallEnded, Log.Write);
             calls.Start();
-            Log.Write($"Live drive started ({Settings.LiveModel} on {LiveProviders.Name(Settings.Provider)}, quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
+            Log.Write($"Live drive started ({Settings.LiveModel} on {LiveProviders.Name(Settings.Provider)}, "
+                + (litos is null ? "not paired: no Litos tools" : "Litos on the PC available") + ", quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
             await live.RunAsync(stop.Token);
         }
         catch (Exception ex)
@@ -247,6 +291,8 @@ public sealed class DriveHost
             calls?.Dispose();
             buttons?.Stop();
             io?.Dispose();
+            await checkpoints.WaitAsync(TimeSpan.FromSeconds(20)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); // the last save
+            queue?.Dispose();
             _live = null;
             _stop = null;
             Driving = false;
@@ -258,10 +304,17 @@ public sealed class DriveHost
         }
     }
 
+    /// <summary>The live settings, with the chosen model's per-hour price from the last fetched list (for the running cost).</summary>
+    RealtimeOptions LiveOptions()
+    {
+        var options = Settings.ToRealtimeOptions();
+        return options with { UsdPerHour = LiveModelList.Load(options.Provider)?.Models.FirstOrDefault(m => m.Id == options.Model)?.Price?.PerHour };
+    }
+
     /// <summary>The Settings screen's live-mode Test: opens a session on the chosen model with the saved key and closes it at once (a few seconds, billed).</summary>
     public async Task<string> TestLiveAsync()
     {
-        var options = Settings.ToRealtimeOptions();
+        var options = LiveOptions();
         var provider = LiveProviders.Name(options.Provider);
         var key = await LiveKeyStore.LoadAsync(options.Provider);
         if (key is null) return $"Save your {provider} key first.";
@@ -282,6 +335,34 @@ public sealed class DriveHost
     }
 
     static readonly HttpClient ModelHttp = new() { Timeout = TimeSpan.FromSeconds(20) };
+
+    /// <summary>
+    /// The OpenRouter model that transcribes the driver's words, or null when none is needed (Gemini's own transcript
+    /// on Auto) or wanted (Off).
+    /// </summary>
+    public static string? TranscriptionModel(VoiceSettings settings) => settings.LiveTranscriber switch
+    {
+        LiveTranscribers.Off => null,
+        LiveTranscribers.Auto => settings.Provider == RealtimeProvider.Gemini ? null : CallerTranscriber.DefaultModel,
+        var model => model,
+    };
+
+    /// <summary>OpenRouter's current list of models that can transcribe speech (public; no key needed), kept for offline use.</summary>
+    public async Task<(LiveModelList? List, string? Problem)> RefreshTranscriptionModelsAsync()
+    {
+        try
+        {
+            var list = new LiveModelList(await RealtimeModelCatalog.ListTranscriptionModelsAsync(ModelHttp, CancellationToken.None), DateTimeOffset.Now);
+            list.Save(LiveModelList.TranscriptionKey);
+            return (list, null);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            var problem = ex is TaskCanceledException ? "No answer within 20 s." : ex.Message;
+            Log.Write("Transcription model list failed: " + problem);
+            return (LiveModelList.Load(LiveModelList.TranscriptionKey), problem);
+        }
+    }
 
     /// <summary>
     /// Fetches the provider's current list of speech-to-speech models with the saved key and keeps a copy for when the

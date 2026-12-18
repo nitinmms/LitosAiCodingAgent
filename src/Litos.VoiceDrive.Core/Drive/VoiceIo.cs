@@ -64,6 +64,9 @@ public enum DriveTone
 
     /// <summary>Speech recognition couldn't start: the wake word was heard but the question can't be.</summary>
     Unavailable,
+
+    /// <summary>Live mode stood by when the driver said so: nothing is heard until the wake word.</summary>
+    Sleeping,
 }
 
 /// <summary>

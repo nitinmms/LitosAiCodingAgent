@@ -38,6 +38,14 @@ public sealed class GeminiLiveSession(IRealtimeTransport transport, RealtimeOpti
     protected override string AudioMessage(ReadOnlySpan<byte> pcm) => GeminiLiveTranslator.Audio(pcm, Options.SampleRate);
 
     protected override string FunctionOutputMessage(string callId, string name, string output) => GeminiLiveTranslator.FunctionOutput(callId, name, output);
+
+    protected override IEnumerable<string> NoteMessages(string text) => [GeminiLiveTranslator.Note(text)];
+
+    /// <summary>ask_litos is NON_BLOCKING and its result WHEN_IDLE: Gemini keeps talking meanwhile and brings the result in at a pause.</summary>
+    public override bool SchedulesToolResults => true;
+
+    /// <summary>inputAudioTranscription is part of the setup.</summary>
+    public override bool TranscribesCaller => true;
 }
 
 /// <summary>
@@ -52,20 +60,19 @@ public sealed class GeminiLiveTranslator
 
     string TurnId => "g" + _turn;
 
-    public static string Setup(RealtimeOptions options, JsonArray? functionDeclarations = null)
+    public static string Setup(RealtimeOptions options)
     {
         var setup = new JsonObject
         {
             ["model"] = "models/" + options.Model,
             ["generationConfig"] = new JsonObject { ["responseModalities"] = new JsonArray("AUDIO") },
-            ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = options.Instructions }) },
+            ["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = options.FullInstructions }) },
             ["inputAudioTranscription"] = new JsonObject(),
             ["outputAudioTranscription"] = new JsonObject(),
             // Without it an audio session stops growing at about 15 minutes; with it the oldest turns are dropped instead.
             ["contextWindowCompression"] = new JsonObject { ["slidingWindow"] = new JsonObject() },
         };
-        if (functionDeclarations is { Count: > 0 })
-            setup["tools"] = new JsonArray(new JsonObject { ["functionDeclarations"] = functionDeclarations });
+        if (RealtimeTools.Gemini(options) is { Count: > 0 } tools) setup["tools"] = tools;
         // Live mode's "Answering" setting: how soon the end of speech counts as the end of the turn.
         if (options.Eagerness is "low" or "high")
             setup["realtimeInputConfig"] = new JsonObject
@@ -82,7 +89,20 @@ public sealed class GeminiLiveTranslator
     public static string Audio(ReadOnlySpan<byte> pcm, int rate) =>
         "{\"realtimeInput\":{\"audio\":{\"data\":\"" + Convert.ToBase64String(pcm) + "\",\"mimeType\":\"audio/pcm;rate=" + rate.ToString(CultureInfo.InvariantCulture) + "\"}}}";
 
-    /// <summary>A function result; Gemini wants an object, so the output string goes in as <c>{"output": …}</c>.</summary>
+    /// <summary>
+    /// A function result; Gemini wants an object, so the output string goes in as <c>{"output": …}</c>. WHEN_IDLE: told
+    /// at the next pause rather than cutting in, and it survives the driver talking over it (live probe, 2026-12-18).
+    /// </summary>
+    /// <summary>A text user turn, complete, so the model replies to it now.</summary>
+    public static string Note(string text) => new JsonObject
+    {
+        ["clientContent"] = new JsonObject
+        {
+            ["turns"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = new JsonArray(new JsonObject { ["text"] = text }) }),
+            ["turnComplete"] = true,
+        },
+    }.ToJsonString();
+
     public static string FunctionOutput(string callId, string name, string output) => new JsonObject
     {
         ["toolResponse"] = new JsonObject
@@ -92,6 +112,7 @@ public sealed class GeminiLiveTranslator
                 ["id"] = callId,
                 ["name"] = name,
                 ["response"] = new JsonObject { ["output"] = output },
+                ["scheduling"] = "WHEN_IDLE",
             }),
         },
     }.ToJsonString();
@@ -131,6 +152,11 @@ public sealed class GeminiLiveTranslator
                 _said.Append(text);
                 events.Add(new RealtimeEvent.TranscriptDelta(TurnId, text));
             }
+
+            // Sent once a searched answer is under way; webSearchQueries are the searches Google ran (and bills).
+            if (content.TryGetProperty("groundingMetadata", out var grounding) && grounding.TryGetProperty("webSearchQueries", out var queries)
+                && queries.ValueKind == JsonValueKind.Array && queries.GetArrayLength() > 0)
+                events.Add(new RealtimeEvent.SearchUsed([.. queries.EnumerateArray().Select(q => q.ValueKind == JsonValueKind.String ? q.GetString() ?? "" : q.GetRawText())]));
 
             if (Bool(content, "interrupted")) EndTurn(events, "cancelled", "turn_detected");
             else if (Bool(content, "turnComplete")) EndTurn(events, "completed", null);

@@ -35,9 +35,14 @@ public static class VoiceRequestFilter
 
         var wellFormed = request.Type switch
         {
-            VoiceRequestTypes.Turn or VoiceRequestTypes.Ask => !string.IsNullOrWhiteSpace(request.Text),
+            VoiceRequestTypes.Turn => !string.IsNullOrWhiteSpace(request.Text),
+            // An ask may carry the conversation since the last checkpoint; it must be well formed and for this journey.
+            VoiceRequestTypes.Ask => !string.IsNullOrWhiteSpace(request.Text)
+                && (request.Checkpoint is not { } context
+                    || (S2sHistoryIngest.IsValid(context) && context.JourneyId == VoiceProtocol.LiveJourneyId(request.SessionId))),
             VoiceRequestTypes.Cancel or VoiceRequestTypes.Ping or VoiceRequestTypes.Recall => true,
             VoiceRequestTypes.Checkpoint => request.Checkpoint is { } cp && S2sHistoryIngest.IsValid(cp),
+            VoiceRequestTypes.Profile => VoiceProtocol.LiveJourneyId(request.SessionId) is { Length: > 0 } journey && S2sHistoryIngest.IsValidJourneyId(journey),
             _ => false,
         };
         if (!wellFormed)

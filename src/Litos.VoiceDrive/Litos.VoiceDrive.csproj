@@ -16,8 +16,8 @@
 
         <ApplicationTitle>Litos Voice Drive</ApplicationTitle>
         <ApplicationId>com.litos.voicedrive</ApplicationId>
-        <ApplicationDisplayVersion>0.1.0</ApplicationDisplayVersion>
-        <ApplicationVersion>1</ApplicationVersion>
+        <ApplicationDisplayVersion>0.2.0</ApplicationDisplayVersion>
+        <ApplicationVersion>2</ApplicationVersion>
         <SupportedOSPlatformVersion>31.0</SupportedOSPlatformVersion>
 
         <!-- One APK to sideload; the phone is arm64. -->

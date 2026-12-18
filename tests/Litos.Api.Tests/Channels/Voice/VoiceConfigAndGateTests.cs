@@ -295,6 +295,36 @@ public class VoiceSystemPromptProviderTests
     }
 
     [Fact]
+    public async Task LiveModeAsk_GetsTheLiveAskGuidelines_NotTheSpokenOnes()
+    {
+        var provider = new VoiceSystemPromptProvider(new FixedProvider());
+        SystemPromptSections? sections = null;
+
+        await ChannelContext.RunAsAsync("voice", "dev", () =>
+            ChannelContext.RunAsAsync(VoiceSessionDriver.Owner, "ask-journey-1234", async () =>
+                sections = await provider.BuildAsync(new ToolRegistry([]), null, CancellationToken.None)));
+
+        Assert.Contains(VoiceSystemPromptProvider.LiveAskGuidelines, sections!.Guidelines);
+        Assert.DoesNotContain(VoiceSystemPromptProvider.VoiceGuidelines, sections.Guidelines);
+    }
+
+    [Theory]
+    [InlineData("memprofile-journey-1234")]
+    [InlineData("mempass-journey-1234")]
+    public async Task MemoryHousekeeping_GetsItsOwnGuidelines(string session)
+    {
+        var provider = new VoiceSystemPromptProvider(new FixedProvider());
+        SystemPromptSections? sections = null;
+
+        await ChannelContext.RunAsAsync("voice", "dev", () =>
+            ChannelContext.RunAsAsync(VoiceSessionDriver.Owner, session, async () =>
+                sections = await provider.BuildAsync(new ToolRegistry([]), null, CancellationToken.None)));
+
+        Assert.Contains(LiveMemory.Guidelines, sections!.Guidelines);
+        Assert.DoesNotContain(VoiceSystemPromptProvider.VoiceGuidelines, sections.Guidelines);
+    }
+
+    [Fact]
     public async Task OtherTurns_Unchanged()
     {
         var provider = new VoiceSystemPromptProvider(new FixedProvider());

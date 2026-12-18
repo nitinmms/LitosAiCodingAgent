@@ -34,6 +34,13 @@ public sealed partial class S2sHistoryIngest(ITranscriptStore store)
 
     public static string SessionIdFor(string journeyId) => SessionPrefix + journeyId;
 
+    /// <summary>The turn sequence a saved line carries, or null for anything else in the session.</summary>
+    public static int? SeqOf(TranscriptEntry entry) =>
+        entry.CallId is { } id && id.StartsWith(SeqPrefix, StringComparison.Ordinal) && int.TryParse(id.AsSpan(SeqPrefix.Length), out var seq) ? seq : null;
+
+    /// <summary>A journey id fit to become part of a folder name.</summary>
+    public static bool IsValidJourneyId(string journeyId) => JourneyIdPattern().IsMatch(journeyId);
+
     /// <summary>Shape checks before anything is written. The journey id becomes a folder name, so it is strict.</summary>
     public static bool IsValid(VoiceCheckpoint checkpoint) =>
         JourneyIdPattern().IsMatch(checkpoint.JourneyId ?? "")
@@ -52,8 +59,7 @@ public sealed partial class S2sHistoryIngest(ITranscriptStore store)
         {
             var seen = new HashSet<int>();
             await foreach (var entry in store.ReadAsync(owner, sessionId, ct))
-                if (entry.CallId is { } id && id.StartsWith(SeqPrefix, StringComparison.Ordinal) && int.TryParse(id.AsSpan(SeqPrefix.Length), out var seq))
-                    seen.Add(seq);
+                if (SeqOf(entry) is { } seq) seen.Add(seq);
 
             var added = 0;
             foreach (var turn in checkpoint.Turns.Where(t => !seen.Contains(t.Seq)).DistinctBy(t => t.Seq).OrderBy(t => t.Seq))

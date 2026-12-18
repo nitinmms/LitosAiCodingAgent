@@ -16,6 +16,25 @@ public interface IPhoneQueue
     /// junk included: a reply is acted on at most once, and an unreadable one would otherwise come back forever.
     /// </summary>
     Task<IReadOnlyList<VoiceReply>> ReceiveAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Like <see cref="ReceiveAsync(CancellationToken)"/>, but waits at most <paramref name="wait"/>. To wait less than a
+    /// full long poll, use this rather than cancelling one: SQS doesn't notice an abandoned poll and hands the next reply
+    /// to it, so the reply is lost, and on a FIFO queue the replies after it in its group are held back until it times out.
+    /// </summary>
+    async Task<IReadOnlyList<VoiceReply>> ReceiveAsync(TimeSpan wait, CancellationToken ct)
+    {
+        using var poll = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        poll.CancelAfter(wait > TimeSpan.Zero ? wait + TimeSpan.FromMilliseconds(100) : TimeSpan.FromMilliseconds(100));
+        try
+        {
+            return await ReceiveAsync(poll.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return [];
+        }
+    }
 }
 
 public sealed class SqsPhoneQueue : IPhoneQueue, IDisposable
@@ -44,12 +63,18 @@ public sealed class SqsPhoneQueue : IPhoneQueue, IDisposable
             MessageDeduplicationId = request.DeduplicationId,
         }, ct);
 
-    public async Task<IReadOnlyList<VoiceReply>> ReceiveAsync(CancellationToken ct)
+    public Task<IReadOnlyList<VoiceReply>> ReceiveAsync(CancellationToken ct) => ReceiveAsync(20, ct);
+
+    /// <summary>A long poll SQS itself ends after <paramref name="wait"/> (whole seconds, 1–20), so none is abandoned.</summary>
+    public Task<IReadOnlyList<VoiceReply>> ReceiveAsync(TimeSpan wait, CancellationToken ct) =>
+        ReceiveAsync((int)Math.Clamp(Math.Ceiling(wait.TotalSeconds), 1, 20), ct);
+
+    async Task<IReadOnlyList<VoiceReply>> ReceiveAsync(int waitSeconds, CancellationToken ct)
     {
         var response = await _client.ReceiveMessageAsync(new ReceiveMessageRequest
         {
             QueueUrl = _pairing.ReplyQueueUrl,
-            WaitTimeSeconds = 20,
+            WaitTimeSeconds = waitSeconds,
             MaxNumberOfMessages = 10,
         }, ct);
 

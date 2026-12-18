@@ -33,7 +33,7 @@ public sealed record VoiceSettings
     /// "classic": the wake word, then your question goes to Litos on your PC and its answer is spoken (the default).
     /// "live": a live speech-to-speech conversation (docs/ReadMe_VoiceDrive_S2S.md) with the model chosen below.
     /// </summary>
-    public string VoiceMode { get; init; } = VoiceModes.Classic;
+    public string VoiceMode { get; init; } = VoiceModes.Live;
 
     /// <summary>Live mode: where the live model runs, <see cref="LiveProviders.OpenRouter"/> or <see cref="LiveProviders.Gemini"/>; each has its own key.</summary>
     public string LiveProvider { get; init; } = LiveProviders.OpenRouter;
@@ -43,6 +43,16 @@ public sealed record VoiceSettings
 
     /// <summary>Live mode: the Gemini Live model id, chosen from the models the Gemini key can use.</summary>
     public string LiveGeminiModel { get; init; } = RealtimeOptions.DefaultGeminiModel;
+
+    /// <summary>Live mode: let Gemini check facts with Google Search while talking (Gemini only; free up to Google's monthly allowance).</summary>
+    public bool LiveGoogleSearch { get; init; } = true;
+
+    /// <summary>
+    /// Live mode: how the driver's words are turned into text for Litos. <see cref="LiveTranscribers.Auto"/>: the live
+    /// model's own transcript where it gives one (Gemini), else Gemini Flash-Lite on OpenRouter;
+    /// <see cref="LiveTranscribers.Off"/>: not recorded; anything else: that OpenRouter model id.
+    /// </summary>
+    public string LiveTranscriber { get; init; } = LiveTranscribers.Auto;
 
     /// <summary>Live mode: close the paid session after this many seconds with nothing said (§5.5).</summary>
     public int LiveIdleSeconds { get; init; } = 60;
@@ -64,6 +74,7 @@ public sealed record VoiceSettings
         Model = LiveModel,
         IdleTimeout = TimeSpan.FromSeconds(Math.Clamp(LiveIdleSeconds, 15, 600)),
         Eagerness = LiveEagerness,
+        GoogleSearch = LiveGoogleSearch,
     };
 
     const string Key = "voice-settings";
@@ -82,6 +93,12 @@ public static class VoiceModes
 {
     public const string Classic = "classic";
     public const string Live = "live";
+}
+
+public static class LiveTranscribers
+{
+    public const string Auto = "auto";
+    public const string Off = "off";
 }
 
 public static class LiveProviders
@@ -130,14 +147,21 @@ public sealed record LiveModelList(IReadOnlyList<RealtimeModelInfo> Models, Date
 {
     static string Key(RealtimeProvider provider) => "live-models-" + LiveProviders.Name(provider).ToLowerInvariant();
 
-    public static LiveModelList? Load(RealtimeProvider provider)
+    /// <summary>The list of OpenRouter models that can transcribe the driver's words.</summary>
+    public const string TranscriptionKey = "live-models-transcription";
+
+    public static LiveModelList? Load(RealtimeProvider provider) => Load(Key(provider));
+
+    public static LiveModelList? Load(string key)
     {
-        var json = Preferences.Default.Get(Key(provider), "");
+        var json = Preferences.Default.Get(key, "");
         try { return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<LiveModelList>(json); }
         catch (JsonException) { return null; }
     }
 
-    public void Save(RealtimeProvider provider) => Preferences.Default.Set(Key(provider), JsonSerializer.Serialize(this));
+    public void Save(RealtimeProvider provider) => Save(Key(provider));
+
+    public void Save(string key) => Preferences.Default.Set(key, JsonSerializer.Serialize(this));
 }
 
 /// <summary>The pairing (with the phone's AWS key) in SecureStorage, which Android backs with the Keystore.</summary>

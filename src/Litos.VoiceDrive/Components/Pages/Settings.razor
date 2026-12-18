@@ -15,9 +15,9 @@
 <section class="sec">
     <h2>Voice mode</h2>
     <div class="row">
-        <label class="lbl" for="mode">How Voice Drive talks<span class="sub">Classic: your question goes to Litos on your PC. Live (trial): a natural back-and-forth with a speech-to-speech model you choose below; you can talk over it. Live has no PC tools or memory yet. Applies from the next Start.</span></label>
+        <label class="lbl" for="mode">How Voice Drive talks<span class="sub">Live: a natural back-and-forth with a speech-to-speech model you choose below; you can talk over it, and say "stand by" to send it to sleep until the wake word. When paired, it hands tasks to Litos on your PC, which also remembers you across drives. Classic: each question goes to Litos on your PC and its answer is read out. Applies from the next Start.</span></label>
         <select id="mode" value="@S.VoiceMode" @onchange="e => Update(s => s with { VoiceMode = e.Value!.ToString()! })">
-            <option value="@VoiceModes.Classic">Classic</option><option value="@VoiceModes.Live">Live (trial)</option>
+            <option value="@VoiceModes.Live">Live</option><option value="@VoiceModes.Classic">Classic</option>
         </select>
     </div>
     @if (S.Live)
@@ -42,7 +42,7 @@
                     <label class="lbl" for="@("model-" + prov)">Model<span class="sub">@ListHint(prov)</span></label>
                     <div class="rowbtns">
                         <select id="@("model-" + prov)" value="@chosen" @onchange="e => ChooseModel(prov, e.Value!.ToString()!)">
-                            @foreach (var m in ModelOptions(prov)) { <option value="@m.Id">@m.Name</option> }
+                            @foreach (var m in ModelOptions(prov)) { <option value="@m.Id">@m.Label</option> }
                         </select>
                         <button class="small" disabled="@st.Loading" @onclick="() => LoadModels(prov)">@(st.Loading ? "Loading…" : "Refresh")</button>
                     </div>
@@ -56,6 +56,32 @@
                 @if (st.Result is not null) { <span class="sub">@st.Result</span> }
             </div>
         }
+        @if (S.Provider == RealtimeProvider.Gemini)
+        {
+            <div class="row">
+                <label class="lbl" for="gsearch">Check facts with Google Search<span class="sub">Gemini looks up dates, names and news before answering. @SearchPriceHint()</span></label>
+                <input id="gsearch" type="checkbox" checked="@S.LiveGoogleSearch" @onchange="e => Update(s => s with { LiveGoogleSearch = (bool)e.Value! })" />
+            </div>
+        }
+        <div class="row">
+            <div class="lbl">Litos on your PC<span class="sub">@(Host.Pairing is null
+                ? "Not paired: pair with your PC to let the live model hand tasks to Litos, and check facts with it."
+                : S.Provider == RealtimeProvider.Gemini && S.LiveGoogleSearch
+                    ? "Paired: tasks for your PC go to Litos, and so do facts Google Search can't settle."
+                    : "Paired: tasks for your PC go to Litos, and so do facts the model isn't sure of.")</span></div>
+            <span class="val @(Host.Pairing is null ? "" : "ok")">@(Host.Pairing is null ? "Off" : "On")</span>
+        </div>
+        <div class="row col">
+            <label class="lbl" for="transcriber">Your words for Litos<span class="sub">@TranscriberHint()</span></label>
+            <div class="rowbtns">
+                <select id="transcriber" value="@S.LiveTranscriber" @onchange="e => Update(s => s with { LiveTranscriber = e.Value!.ToString()! })">
+                    <option value="@LiveTranscribers.Auto">@(S.Provider == RealtimeProvider.Gemini ? "Auto: Gemini's own (free)" : "Auto: Gemini 3.1 Flash-Lite")</option>
+                    @foreach (var m in TranscriberOptions()) { <option value="@m.Id">@m.Label</option> }
+                    <option value="@LiveTranscribers.Off">Off (Litos won't see your words)</option>
+                </select>
+                <button class="small" disabled="@_transcribersLoading" @onclick="LoadTranscribers">@(_transcribersLoading ? "Loading…" : "Refresh")</button>
+            </div>
+        </div>
         <div class="row">
             <label class="lbl" for="idle">Disconnect after quiet<span class="sub">Shorter costs less; longer reconnects less often</span></label>
             <select id="idle" value="@S.LiveIdleSeconds" @onchange="e => Update(s => s with { LiveIdleSeconds = int.Parse(e.Value!.ToString()!) })">
@@ -170,10 +196,15 @@
 
     readonly Dictionary<RealtimeProvider, LiveKeyState> _live = Providers.ToDictionary(p => p, _ => new LiveKeyState());
     bool _testingLive;
+    LiveModelList? _transcribers;
+    string? _transcribersProblem;
+    bool _transcribersLoading;
 
     protected override async Task OnInitializedAsync()
     {
         Host.Changed += Refresh;
+        _transcribers = LiveModelList.Load(LiveModelList.TranscriptionKey);
+        _ = LoadTranscribers(); // always the current list from OpenRouter
         foreach (var p in Providers)
         {
             if (await LiveKeyStore.LoadAsync(p) is not { } key) continue;
@@ -238,6 +269,56 @@
         }
     }
 
+    async Task LoadTranscribers()
+    {
+        if (_transcribersLoading) return;
+        _transcribersLoading = true;
+        Refresh();
+        try
+        {
+            var (list, problem) = await Host.RefreshTranscriptionModelsAsync();
+            _transcribers = list ?? _transcribers;
+            _transcribersProblem = problem;
+        }
+        finally
+        {
+            _transcribersLoading = false;
+            Refresh();
+        }
+    }
+
+    /// <summary>OpenRouter's transcription models, plus the chosen one if the list doesn't have it.</summary>
+    IEnumerable<RealtimeModelInfo> TranscriberOptions()
+    {
+        var models = _transcribers?.Models ?? [];
+        if (S.LiveTranscriber is not (LiveTranscribers.Auto or LiveTranscribers.Off) && !models.Any(m => m.Id == S.LiveTranscriber))
+            yield return new RealtimeModelInfo(S.LiveTranscriber, S.LiveTranscriber);
+        foreach (var m in models) yield return m;
+    }
+
+    string TranscriberHint()
+    {
+        var what = S.LiveTranscriber switch
+        {
+            LiveTranscribers.Off => "Off: Litos gets only the assistant's side of the conversation.",
+            LiveTranscribers.Auto when S.Provider == RealtimeProvider.Gemini => "Gemini sends your words itself, at no extra cost.",
+            LiveTranscribers.Auto => "Each thing you say is transcribed with Gemini 3.1 Flash-Lite on your OpenRouter key: about $0.001 a minute of talking.",
+            _ => "Each thing you say is transcribed with this model on your OpenRouter key, so Litos knows the whole conversation.",
+        };
+        if (Host.Pairing is null) what += " Only used when paired with your PC.";
+        if (TranscriptionNeedsKey() && _live[RealtimeProvider.OpenRouter].MaskedKey is null) what += " Needs an OpenRouter key (above).";
+        if (_transcribersProblem is { } problem) what += $" Couldn't refresh the list ({problem}).";
+        return what;
+    }
+
+    /// <summary>Google's per-search price for the chosen Gemini model, when the API gives one.</summary>
+    string SearchPriceHint() =>
+        _live[RealtimeProvider.Gemini].List?.Models.FirstOrDefault(m => m.Id == S.LiveGeminiModel)?.Price?.SearchEach is { } each
+            ? $"Google bills ${each:0.###} a search once its free monthly allowance is used."
+            : "Google bills searches once its free monthly allowance is used.";
+
+    bool TranscriptionNeedsKey() => DriveHost.TranscriptionModel(S) is not null;
+
     string Chosen(RealtimeProvider p) => p == RealtimeProvider.Gemini ? S.LiveGeminiModel : S.LiveOpenRouterModel;
 
     void ChooseModel(RealtimeProvider p, string id) =>
@@ -266,10 +347,13 @@
         ? "Your own Gemini API key from Google AI Studio, kept in the phone's secure storage. Connects only after the wake word; usage is billed to that key."
         : "Your own key, kept in the phone's secure storage. Connects only after the wake word; usage is billed to it.";
 
-    static string PriceHint(RealtimeProvider p, string model) =>
-        new RealtimeOptions { Provider = p, Model = model }.HourlyPrice is { } hourly
-            ? $"About ${hourly:0.00} per connected hour."
-            : "Billed by audio tokens, not by time: check the provider's usage page after a drive.";
+    /// <summary>The chosen model's price, as the provider's API states it (from the fetched list).</summary>
+    string PriceHint(RealtimeProvider p, string model) => _live[p].List?.Models.FirstOrDefault(m => m.Id == model)?.Price switch
+    {
+        { PerHour: { } hourly } => $"${hourly:0.##} per connected hour; the home screen shows the running cost.",
+        { } price => $"Billed by use: {price.Label}. Check the provider's usage page after a drive.",
+        null => "The provider's API doesn't give this model's price: check its usage page after a drive.",
+    };
 
     void Refresh() => InvokeAsync(StateHasChanged);
 

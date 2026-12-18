@@ -90,6 +90,7 @@ public sealed class ConversationHistoryTool(ITranscriptStore store, string? sess
         {
             foreach (var summary in await store.ListSessionsAsync(owner, ct))
             {
+                if (LiveMemory.IsHousekeeping(summary.SessionId)) continue; // copies of a car conversation, not one
                 var start = LocalDate(summary.CreatedAt);
                 var end = LocalDate(summary.LastUpdatedAt);
                 if (end < from || start > to) continue; // no overlap with the range
@@ -171,7 +172,7 @@ public sealed class ConversationHistoryTool(ITranscriptStore store, string? sess
         var candidates = new List<(SessionOwner Owner, SessionSummary Summary)>();
         foreach (var owner in VisibleOwners(caller))
             foreach (var summary in await store.ListSessionsAsync(owner, ct))
-                if (summary.LastUpdatedAt >= since && !excluded.Contains(summary.SessionId))
+                if (summary.LastUpdatedAt >= since && !excluded.Contains(summary.SessionId) && !LiveMemory.IsHousekeeping(summary.SessionId))
                     candidates.Add((owner, summary));
 
         var found = new List<(Conversation Conversation, List<Line> Excerpt, string? Summary)>();

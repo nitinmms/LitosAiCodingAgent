@@ -66,11 +66,19 @@ else
     @if (Host.Settings.Live && Host.LiveStats is { } live)
     {
         <div class="card">
-            <div class="h">Live mode (trial)</div>
+            <div class="h">Live mode</div>
             <div class="line">Connected @live.Connected.TotalMinutes.ToString("0.0") min in @live.Sessions session@(live.Sessions == 1 ? "" : "s") · @(live.EstimatedUsd is { } usd ? "about $" + usd.ToString("0.00") : "billed by tokens: see " + (Host.Settings.Provider == RealtimeProvider.Gemini ? "Google AI Studio" : "OpenRouter") + " usage")</div>
             @if (live.LastWakeToReady is { } ready)
             {
-                <div class="line">Ready @ready.TotalSeconds.ToString("0.0") s after waking@(live.LastReplyLatency is { } reply ? $" · reply after {reply.TotalMilliseconds:0} ms" : "") · interrupted @live.BargeIns×</div>
+                <div class="line">Ready @ready.TotalSeconds.ToString("0.0") s after waking@(live.LastReplyLatency is { } reply ? $" · reply after {reply.TotalMilliseconds:0} ms" : "")@(live.LastLitosTime is { } litosTook ? $" · Litos took {litosTook.TotalSeconds:0.0} s" : "") · interrupted @live.BargeIns×</div>
+            }
+            @if (live.Searches > 0 || live.LitosAsks > 0)
+            {
+                <div class="line">Google searches @live.Searches · asked Litos @live.LitosAsks×</div>
+            }
+            @if (Host.TranscriptionUsd is { } transcribed)
+            {
+                <div class="line">Transcribing your words: $@transcribed.ToString("0.000")</div>
             }
         </div>
     }

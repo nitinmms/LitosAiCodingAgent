@@ -34,6 +34,7 @@ public sealed class LiveModeTests : IDisposable
     private readonly VoiceConfigStore _config;
     private readonly VoiceSessionDriver _driver;
     private readonly SqsBridge _bridge;
+    private readonly AgentWorker _worker;
 
     private sealed class NoopSystemPromptProvider : ISystemPromptProvider
     {
@@ -58,6 +59,7 @@ public sealed class LiveModeTests : IDisposable
             DefaultProvider: "fake", DefaultModel: "fake-model", LastWorkingDirectory: null,
             ApiKeys: new Dictionary<string, string> { ["fake"] = "unused" });
         var worker = new AgentWorker(new FakeChatProviderFactory(_provider), loopFactory, new ToolRegistryFactory([], []), new FakeTranscriptStore(), litosConfig);
+        _worker = worker;
         _driver = new VoiceSessionDriver(worker, _queue, NullLogger<VoiceSessionDriver>.Instance, () => Now, _store, jobs: null, sessionsRoot: _sessions);
         _bridge = new SqsBridge(_queue, _config, _driver, NullLogger<SqsBridge>.Instance, () => Now);
     }
@@ -227,6 +229,203 @@ public sealed class LiveModeTests : IDisposable
         var replies = _queue.RepliesFor("a1");
         Assert.Equal("ack,say,done", Types(replies));
         Assert.Equal("Gandhi presided once, at Belgaum in 1924.", replies[1].Text);
+    }
+
+    // ---------- Litos knows the live conversation ----------
+
+    private void ScriptAnswer(string text) =>
+        _provider.Enqueue(new TextDelta(text), new MessageCompleted(ChatMessage.Assistant([new TextBlock(text)]), new UsageInfo(1, 1)));
+
+    private async Task AskAsync(string turnId, string task, VoiceCheckpoint? context = null)
+    {
+        _queue.EnqueueRequest(VoiceRequest.Ask(Device, Session, turnId, task, false, Now) with { Checkpoint = context });
+        await _bridge.PollOnceAsync(CancellationToken.None);
+        await _driver.WhenTurnCompleteAsync(Session).WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    /// <summary>The text of the last user message Litos's model was given.</summary>
+    private string LastRequestToLitos() =>
+        string.Concat(_provider.ReceivedMessageLists[^1].Last(m => m.Role == Role.User).Content.OfType<TextBlock>().Select(b => b.Text));
+
+    [Fact]
+    public async Task Ask_CarriesTheConversationSoFar_SoLitosCanWorkFromIt()
+    {
+        ScriptAnswer("I'll make the PDF.");
+        await AskAsync("a1", "Make a PDF summary of our chat and send it to my phone.", Checkpoint(3,
+            User(0, "Let's plan the Jaipur trip for March."),
+            Assistant(1, "Sure. Amber Fort early, Hawa Mahal after lunch."),
+            User(2, "And book a heritage hotel near the old city.")));
+
+        var request = LastRequestToLitos();
+        Assert.Contains("Driver: Let's plan the Jaipur trip for March.", request);
+        Assert.Contains("Assistant: Sure. Amber Fort early, Hawa Mahal after lunch.", request);
+        Assert.Contains("Driver: And book a heritage hotel near the old city.", request);
+        Assert.EndsWith("The live assistant asks, on the driver's behalf: Make a PDF summary of our chat and send it to my phone.", request);
+        Assert.True(request.IndexOf("Jaipur", StringComparison.Ordinal) < request.IndexOf("heritage", StringComparison.Ordinal)); // in order
+        Assert.Equal(3, (await HistoryLinesAsync()).Count); // and it's in history
+        Assert.Equal("ack,say,done", Types(_queue.RepliesFor("a1")));
+    }
+
+    [Fact]
+    public async Task ALaterAsk_GetsOnlyWhatWasSaidSinceTheLastOne_IncludingLinesFromPeriodicCheckpoints()
+    {
+        ScriptAnswer("Noted.");
+        await AskAsync("a1", "Remember the hotel idea.", Checkpoint(1, User(0, "Hotel near the old city."), Assistant(1, "Good choice.")));
+
+        // A periodic checkpoint between asks, then an ask that carries nothing new itself.
+        _queue.EnqueueRequest(VoiceRequest.ForCheckpoint(Device, Session, "c2", Checkpoint(2, User(2, "Also a cooking class."), Assistant(3, "Lovely.")), Now));
+        await _bridge.PollOnceAsync(CancellationToken.None);
+        ScriptAnswer("Done.");
+        await AskAsync("a2", "Add the cooking class to the plan.");
+
+        var request = LastRequestToLitos();
+        Assert.Contains("since your last request", request);
+        Assert.Contains("Driver: Also a cooking class.", request);
+        Assert.DoesNotContain("Hotel near the old city.", request); // Litos's session already has it
+    }
+
+    [Fact]
+    public async Task AResentCheckpoint_OnAnAsk_AddsNothingTwice()
+    {
+        var context = Checkpoint(1, User(0, "Plan Jaipur."), Assistant(1, "Sure."));
+        ScriptAnswer("ok");
+        await AskAsync("a1", "first", context);
+        ScriptAnswer("ok");
+        await AskAsync("a2", "second", context); // the phone resent it (no ack seen in time)
+
+        Assert.Equal(2, (await HistoryLinesAsync()).Count);
+        Assert.Equal("second", LastRequestToLitos()); // nothing new: just the request
+    }
+
+    [Fact]
+    public async Task AnAskWithoutAnyConversation_IsJustTheRequest()
+    {
+        ScriptAnswer("Canberra.");
+        await AskAsync("a1", "What is the capital of Australia?");
+        Assert.Equal("What is the capital of Australia?", LastRequestToLitos());
+    }
+
+    [Fact]
+    public void Filter_RejectsAnAskCarryingAnotherJourneysConversation()
+    {
+        var cfg = _config.Current;
+        var foreign = new VoiceCheckpoint("journey-9999", 1, [User(0, "someone else's chat")]);
+        Assert.Equal(VoiceRequestVerdict.Malformed, VoiceRequestFilter.Classify(VoiceRequest.Ask(Device, Session, "a1", "summarise", false, Now) with { Checkpoint = foreign }, cfg, Now));
+        Assert.Equal(VoiceRequestVerdict.Accept, VoiceRequestFilter.Classify(VoiceRequest.Ask(Device, Session, "a2", "summarise", false, Now) with { Checkpoint = Checkpoint(1, User(0, "mine")) }, cfg, Now));
+    }
+
+    // ---------- long-term memory: the driver's profile, and the memory pass ----------
+
+    /// <summary>A driver whose memory pass runs soon after the conversation goes quiet; memory on unless <paramref name="config"/> says otherwise.</summary>
+    private (VoiceSessionDriver Driver, SqsBridge Bridge) MemoryDriver(VoiceConfigStore? config = null, int quietMs = 300)
+    {
+        var driver = new VoiceSessionDriver(_worker, _queue, NullLogger<VoiceSessionDriver>.Instance, () => Now, _store, jobs: null,
+            sessionsRoot: _sessions, voiceConfig: config, memoryPassAfter: TimeSpan.FromMilliseconds(quietMs));
+        return (driver, new SqsBridge(_queue, _config, driver, NullLogger<SqsBridge>.Instance, () => Now));
+    }
+
+    private static async Task SendAsync((VoiceSessionDriver Driver, SqsBridge Bridge) pc, FakeVoiceQueue queue, VoiceRequest request)
+    {
+        queue.EnqueueRequest(request);
+        await pc.Bridge.PollOnceAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task Profile_TellsWhatLitosRemembersAboutTheDriver()
+    {
+        var pc = MemoryDriver();
+        ScriptAnswer("Name: Nitin\nDaughter: Meera, science project due Friday");
+        await SendAsync(pc, _queue, VoiceRequest.Profile(Device, Session, "p1", Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        var replies = _queue.RepliesFor("p1");
+        Assert.Equal("ack,say,done", Types(replies));
+        Assert.Contains("Meera, science project due Friday", replies[1].Text);
+        Assert.Equal(LiveMemory.ProfileRequest, LastRequestToLitos());
+    }
+
+    [Fact]
+    public async Task Profile_WhenMemoryHasNothing_SendsNothing()
+    {
+        var pc = MemoryDriver();
+        ScriptAnswer(LiveMemory.NothingYet);
+        await SendAsync(pc, _queue, VoiceRequest.Profile(Device, Session, "p1", Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("ack,done", Types(_queue.RepliesFor("p1")));
+    }
+
+    [Fact]
+    public async Task WithMemoryToolsOff_NeitherTheProfileNorTheMemoryPassRuns()
+    {
+        Assert.Equal(Litos.Tools.Shell.ToolPermission.Deny, _config.Current.MemoryPermission);
+        var pc = MemoryDriver(_config, quietMs: 100);
+        await SendAsync(pc, _queue, VoiceRequest.Profile(Device, Session, "p1", Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await SendAsync(pc, _queue, VoiceRequest.ForCheckpoint(Device, Session, "c1", Checkpoint(1, User(0, "My daughter is Meera.")), Now));
+        await Task.Delay(400);
+
+        Assert.Equal("ack,done", Types(_queue.RepliesFor("p1")));
+        Assert.Empty(_provider.ReceivedMessageLists); // no turn at all
+    }
+
+    [Fact]
+    public async Task MemoryPass_RunsOnceTheConversationGoesQuiet_ThenOnlyOverNewLines()
+    {
+        var pc = MemoryDriver(quietMs: 300);
+        await SendAsync(pc, _queue, VoiceRequest.ForCheckpoint(Device, Session, "c1", Checkpoint(1,
+            User(0, "My daughter Meera has a volcano project due Friday."), Assistant(1, "Good luck to her.")), Now));
+        await Task.Delay(100);
+        Assert.Empty(_provider.ReceivedMessageLists); // not after every checkpoint
+        ScriptAnswer("Saved 1 memory.");
+        await SendAsync(pc, _queue, VoiceRequest.ForCheckpoint(Device, Session, "c2", Checkpoint(2,
+            User(2, "She loves Iceland's volcanoes."), Assistant(3, "Lovely.")), Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        var first = Assert.Single(_provider.ReceivedMessageLists); // one pass for both checkpoints: the timer restarted
+        var request = LastRequestToLitos();
+        Assert.Contains("Driver: My daughter Meera has a volcano project due Friday.", request);
+        Assert.Contains("Driver: She loves Iceland's volcanoes.", request);
+        Assert.Contains("Save to long-term memory", request);
+
+        ScriptAnswer("Saved 1 memory.");
+        await SendAsync(pc, _queue, VoiceRequest.ForCheckpoint(Device, Session, "c3", Checkpoint(3, User(4, "Book the dentist for Monday.")), Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var second = LastRequestToLitos();
+        Assert.Contains("Book the dentist for Monday.", second);
+        Assert.DoesNotContain("Meera", second.Split("[A live conversation")[^1]); // only what it hasn't been through
+    }
+
+    [Fact]
+    public async Task MemoryPass_SkipsAConversationWithNothingFromTheDriver()
+    {
+        var pc = MemoryDriver(quietMs: 100);
+        await SendAsync(pc, _queue, VoiceRequest.ForCheckpoint(Device, Session, "c1", Checkpoint(1, Assistant(0, "Hello again.")), Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(_provider.ReceivedMessageLists);
+    }
+
+    [Fact]
+    public async Task MemoryPassSessions_AreLeftOutOfConversationHistory()
+    {
+        var pc = MemoryDriver(quietMs: 100);
+        ScriptAnswer("Saved 1 memory.");
+        await SendAsync(pc, _queue, VoiceRequest.ForCheckpoint(Device, Session, "c1", Checkpoint(1, User(0, "Meera's volcano project is due Friday.")), Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Single(_provider.ReceivedMessageLists);
+
+        await SendAsync(pc, _queue, VoiceRequest.Recall(Device, VoiceProtocol.LiveSessionId("journey-0002"), "r1", "volcano", 5, Now));
+        var found = _queue.RepliesFor("r1")[1].Text!;
+        Assert.Contains("car live conversation", found);
+        Assert.DoesNotContain("car voice drive", found); // the pass's copy isn't a second conversation
+    }
+
+    [Fact]
+    public void Filter_AcceptsAProfileOnlyForALiveJourney()
+    {
+        var cfg = _config.Current;
+        Assert.Equal(VoiceRequestVerdict.Accept, VoiceRequestFilter.Classify(VoiceRequest.Profile(Device, Session, "p1", Now), cfg, Now));
+        Assert.Equal(VoiceRequestVerdict.Malformed, VoiceRequestFilter.Classify(VoiceRequest.Profile(Device, "classic-session", "p2", Now), cfg, Now));
+        Assert.Equal(VoiceRequestVerdict.Malformed, VoiceRequestFilter.Classify(VoiceRequest.Profile(Device, "ask-../../etc", "p3", Now), cfg, Now));
     }
 
     [Fact]

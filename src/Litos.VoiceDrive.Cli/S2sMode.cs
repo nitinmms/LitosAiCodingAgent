@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Threading.Channels;
 using Litos.VoiceDrive.Core.Drive;
+using Litos.VoiceDrive.Core.Link;
 using Litos.VoiceDrive.Core.Realtime;
 using NAudio.Wave;
 
@@ -10,6 +11,8 @@ using NAudio.Wave;
 /// phone. The key comes from OPENROUTER_API_KEY, or GEMINI_API_KEY / GOOGLE_API_KEY for Gemini.
 ///
 ///   litos-voice --s2s --models [--provider gemini]   lists the speech-to-speech models the key can use, then quits.
+///   Add --profile litos-phone --requests <url> --replies <url> --device <id> to give the model ask_litos, answered by
+///   Litos on this PC over the paired queues (as the phone does when paired). --no-search turns Google Search off.
 ///   litos-voice --s2s                       PC microphone and speakers (use headphones: there is no echo cancelling).
 ///                                           Enter wakes it (or interrupts it while it talks); q + Enter quits.
 ///   litos-voice --s2s --wav a.wav --wav b.wav --wav !c.wav [--out run.wav] [--idle 8] [--eagerness low] [--provider gemini] [--model gemini-4-live]
@@ -34,7 +37,7 @@ static class S2sMode
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
             foreach (var m in await RealtimeModelCatalog.ListAsync(http, provider, key, CancellationToken.None))
-                Console.WriteLine($"{m.Id,-50} {m.Name}");
+                Console.WriteLine($"{m.Id,-50} {m.Label}");
             return 0;
         }
         var clips = Values(args, "--wav").ToList();
@@ -43,8 +46,17 @@ static class S2sMode
             Provider = provider,
             IdleTimeout = TimeSpan.FromSeconds(double.Parse(Value(args, "--idle") ?? (clips.Count > 0 ? "8" : "60"))),
             Eagerness = Value(args, "--eagerness") ?? "auto",
+            GoogleSearch = !args.Contains("--no-search"),
             Model = Value(args, "--model") ?? (provider == RealtimeProvider.Gemini ? RealtimeOptions.DefaultGeminiModel : RealtimeOptions.FishModel),
         };
+        using (var priceHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(15) })
+        {
+            // The price as OpenRouter's API states it (Google's own list has none; OpenRouter's entry for the same model does).
+            var price = await RealtimeModelCatalog.GetOpenRouterPriceAsync(priceHttp,
+                provider == RealtimeProvider.Gemini ? "google/" + options.Model : options.Model, CancellationToken.None);
+            options = options with { UsdPerHour = price?.PerHour };
+            Console.WriteLine($"{options.Model}: {price?.Label ?? "price not given by the API"}");
+        }
         var clock = Stopwatch.StartNew();
         void Print(string line) => Console.WriteLine($"{clock.Elapsed.TotalSeconds,7:0.00}s  {line}");
 
@@ -63,8 +75,37 @@ static class S2sMode
             audio = new SoundCardAudio(options.SampleRate);
         }
 
+        using var queue = LitosQueue(args);
+        var ledger = queue is null ? null : new JourneyLedger(Guid.NewGuid().ToString("N"));
+        var litos = queue is null ? null : new LitosLink(queue, Value(args, "--device")!, ledger!, m => Print("(log) " + m));
+        using var transcribeHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var openRouterKey = Environment.GetEnvironmentVariable("OPENROUTER_API_KEY");
+        var transcriber = queue is null || string.IsNullOrWhiteSpace(openRouterKey) ? null
+            : new CallerTranscriber(transcribeHttp, _ => Task.FromResult<string?>(openRouterKey), m => Print("(log) " + m));
+        // What Litos remembers about the driver. The app asks in the background; a WAV run waits for it, so the first
+        // session already has it.
+        string? profile = null;
+        if (litos is not null)
+        {
+            profile = await litos.GetProfileAsync(stop.Token);
+            Print(profile is null ? "Litos remembers nothing about you yet." : "Litos remembers:\n" + profile);
+        }
         var drive = new RealtimeDrive(io, () => audio, o => RealtimeSessionBase.Create(o, new WebSocketTransport(), m => Print("(log) " + m)),
-            (_, _) => Task.FromResult<string?>(key), () => options, m => Print("(log) " + m));
+            (_, _) => Task.FromResult<string?>(key), () => options, m => Print("(log) " + m))
+        {
+            AskLitos = litos is null ? null : async (task, ct) =>
+            {
+                Print("ask_litos: " + task);
+                var answer = await litos.AskAsync(task, ct);
+                Print("Litos answered: " + answer);
+                return answer;
+            },
+            Ledger = ledger,
+            TranscribeCaller = transcriber is null ? null : (pcm, ct) => transcriber.TranscribeAsync(pcm, options.SampleRate, ct),
+            DriverProfile = () => profile,
+        };
+        using var stopCheckpoints = new CancellationTokenSource();
+        var checkpoints = litos?.RunCheckpointsAsync(TimeSpan.FromSeconds(60), stopCheckpoints.Token) ?? Task.CompletedTask;
         drive.Said += text => Print("Litos: " + text);
         drive.Heard += text => Print("You: " + text);
         var lastState = RealtimeState.Stopped;
@@ -97,11 +138,15 @@ static class S2sMode
             });
         }
         await run;
+        await stopCheckpoints.CancelAsync();
+        await checkpoints; // the last save of the conversation
+        if (transcriber is { SpentUsd: > 0 }) Print($"Transcribing your words cost ${transcriber.SpentUsd:0.0000}.");
 
         var stats = drive.Stats;
         Print($"Done. Sessions {stats.Sessions}, connected {stats.Connected.TotalSeconds:0} s, "
             + (stats.EstimatedUsd is { } usd ? $"about ${usd:0.000}; " : "billed by tokens (see the provider's usage page); ")
-            + $"wake to ready {stats.LastWakeToReady?.TotalSeconds:0.0} s; last reply started {stats.LastReplyLatency?.TotalMilliseconds:0} ms after speech ended; barge-ins {stats.BargeIns}.");
+            + $"wake to ready {stats.LastWakeToReady?.TotalSeconds:0.0} s; model's last reply started {stats.LastReplyLatency?.TotalMilliseconds:0} ms after its cue"
+            + (stats.LastLitosTime is { } litosTook ? $"; Litos took {litosTook.TotalSeconds:0.0} s" : "") + $"; barge-ins {stats.BargeIns}.");
         if (drive.LastProblem is { } problem) Print("Problem: " + problem);
         if (script is not null)
         {
@@ -114,6 +159,16 @@ static class S2sMode
     }
 
     static string? Value(string[] args, string name) => Values(args, name).LastOrDefault();
+
+    /// <summary>The paired queues, when the Litos options are given (the key from the named AWS profile only, as in --drive).</summary>
+    static SqsPhoneQueue? LitosQueue(string[] args)
+    {
+        if (Value(args, "--profile") is not { } profile || Value(args, "--requests") is not { } requests
+            || Value(args, "--replies") is not { } replies || Value(args, "--device") is null) return null;
+        if (!new Amazon.Runtime.CredentialManagement.CredentialProfileStoreChain().TryGetAWSCredentials(profile, out var credentials))
+            throw new InvalidOperationException($"AWS profile '{profile}' not found.");
+        return new SqsPhoneQueue(new PhonePairing(requests, replies, Value(args, "--device")!, "", "", DateTimeOffset.Now), credentials);
+    }
 
     static IEnumerable<string> Values(string[] args, string name)
     {
