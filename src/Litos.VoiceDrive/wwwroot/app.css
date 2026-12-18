@@ -48,6 +48,8 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: #F5A524; flex-sh
 .small { height: 44px; border-radius: 12px; border: 1px solid #2B323D; background: #0F1319; color: #E8EAED; font: 600 14px system-ui, sans-serif; padding: 0 14px; }
 .small.danger { color: #F87171; }
 .rowbtns { display: flex; gap: 10px; flex-wrap: wrap; }
+.rowbtns select { flex: 1; min-width: 0; }
+.row.dim { opacity: .7; }
 .ok { color: #4ADE80; } .bad { color: #F87171; }
 ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 1.45; color: #C9CED6; }
 #blazor-error-ui { display: none; background: #7f1d1d; color: #fff; padding: 8px; position: fixed; bottom: 0; left: 0; right: 0; }

@@ -4,10 +4,11 @@ using System.Text;
 
 namespace Litos.VoiceDrive.Core.Realtime;
 
-/// <summary>The text WebSocket under <see cref="FishRealtimeClient"/>; tests replace it with recorded events.</summary>
+/// <summary>The text WebSocket under a <see cref="IRealtimeSession"/>; tests replace it with recorded events.</summary>
 public interface IRealtimeTransport : IAsyncDisposable
 {
-    Task ConnectAsync(Uri url, string bearer, CancellationToken ct);
+    /// <summary>Opens the socket; <paramref name="headers"/> carry the key, so they are never logged.</summary>
+    Task ConnectAsync(Uri url, IReadOnlyDictionary<string, string> headers, CancellationToken ct);
 
     /// <summary>Sends one whole message. Callers never overlap sends (the client has one writer).</summary>
     Task SendAsync(string message, CancellationToken ct);
@@ -37,9 +38,9 @@ public sealed class WebSocketTransport : IRealtimeTransport
 
     public string? CloseReason { get; private set; }
 
-    public async Task ConnectAsync(Uri url, string bearer, CancellationToken ct)
+    public async Task ConnectAsync(Uri url, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
     {
-        _socket.Options.SetRequestHeader("Authorization", "Bearer " + bearer);
+        foreach (var (name, value) in headers) _socket.Options.SetRequestHeader(name, value);
         _socket.Options.CollectHttpResponseDetails = true;
         try
         {
@@ -48,7 +49,7 @@ public sealed class WebSocketTransport : IRealtimeTransport
         catch (WebSocketException ex) when (_socket.HttpStatusCode != 0 && _socket.HttpStatusCode != HttpStatusCode.SwitchingProtocols)
         {
             // Never put the key in the message.
-            throw new RealtimeConnectException(_socket.HttpStatusCode, $"OpenRouter refused the connection: HTTP {(int)_socket.HttpStatusCode} {_socket.HttpStatusCode}.", ex);
+            throw new RealtimeConnectException(_socket.HttpStatusCode, $"{url.Host} refused the connection: HTTP {(int)_socket.HttpStatusCode} {_socket.HttpStatusCode}.", ex);
         }
     }
 

@@ -31,22 +31,37 @@ public sealed record VoiceSettings
 
     /// <summary>
     /// "classic": the wake word, then your question goes to Litos on your PC and its answer is spoken (the default).
-    /// "live": a live conversation with Fish Audio through OpenRouter (docs/ReadMe_VoiceDrive_S2S.md), the car check.
+    /// "live": a live speech-to-speech conversation (docs/ReadMe_VoiceDrive_S2S.md) with the model chosen below.
     /// </summary>
     public string VoiceMode { get; init; } = VoiceModes.Classic;
+
+    /// <summary>Live mode: where the live model runs, <see cref="LiveProviders.OpenRouter"/> or <see cref="LiveProviders.Gemini"/>; each has its own key.</summary>
+    public string LiveProvider { get; init; } = LiveProviders.OpenRouter;
+
+    /// <summary>Live mode: the OpenRouter model id, chosen from OpenRouter's own list of speech-to-speech models.</summary>
+    public string LiveOpenRouterModel { get; init; } = RealtimeOptions.FishModel;
+
+    /// <summary>Live mode: the Gemini Live model id, chosen from the models the Gemini key can use.</summary>
+    public string LiveGeminiModel { get; init; } = RealtimeOptions.DefaultGeminiModel;
 
     /// <summary>Live mode: close the paid session after this many seconds with nothing said (§5.5).</summary>
     public int LiveIdleSeconds { get; init; } = 60;
 
-    /// <summary>Live mode: Fish's turn-taking, "auto", "low" (waits longer before answering) or "high".</summary>
+    /// <summary>Live mode: turn-taking, "auto", "low" (waits longer before answering) or "high".</summary>
     public string LiveEagerness { get; init; } = "auto";
 
     public bool Live => VoiceMode == VoiceModes.Live;
+
+    public RealtimeProvider Provider => LiveProvider == LiveProviders.Gemini ? RealtimeProvider.Gemini : RealtimeProvider.OpenRouter;
+
+    public string LiveModel => Provider == RealtimeProvider.Gemini ? LiveGeminiModel : LiveOpenRouterModel;
 
     public DriveSettings ToDriveSettings() => new() { FollowUpWindow = TimeSpan.FromSeconds(FollowUpSeconds) };
 
     public RealtimeOptions ToRealtimeOptions() => new()
     {
+        Provider = Provider,
+        Model = LiveModel,
         IdleTimeout = TimeSpan.FromSeconds(Math.Clamp(LiveIdleSeconds, 15, 600)),
         Eagerness = LiveEagerness,
     };
@@ -69,34 +84,60 @@ public static class VoiceModes
     public const string Live = "live";
 }
 
-/// <summary>
-/// The user's own OpenRouter key for live mode (docs/ReadMe_VoiceDrive_S2S.md §5.1), in SecureStorage only: never in
-/// settings, the log, or anything sent to the PC.
-/// </summary>
-public static class OpenRouterKeyStore
+public static class LiveProviders
 {
-    const string Key = "openrouter-key";
+    public const string OpenRouter = "openrouter";
+    public const string Gemini = "gemini";
 
-    public static async Task<string?> LoadAsync()
+    public static string Name(RealtimeProvider provider) => provider == RealtimeProvider.Gemini ? "Gemini" : "OpenRouter";
+}
+
+/// <summary>
+/// The user's own live-mode keys, one per provider (docs/ReadMe_VoiceDrive_S2S.md §5.1), in SecureStorage only: never
+/// in settings, the log, or anything sent to the PC. If secure storage fails there is no key, never a plain-text copy.
+/// </summary>
+public static class LiveKeyStore
+{
+    static string Key(RealtimeProvider provider) => provider == RealtimeProvider.Gemini ? "gemini-key" : "openrouter-key";
+
+    public static async Task<string?> LoadAsync(RealtimeProvider provider)
     {
         try
         {
-            var key = await SecureStorage.Default.GetAsync(Key);
+            var key = await SecureStorage.Default.GetAsync(Key(provider));
             return string.IsNullOrWhiteSpace(key) ? null : key;
         }
         catch (Exception)
         {
-            SecureStorage.Default.Remove(Key);
+            SecureStorage.Default.Remove(Key(provider));
             return null;
         }
     }
 
-    public static Task SaveAsync(string key) => SecureStorage.Default.SetAsync(Key, key.Trim());
+    public static Task SaveAsync(RealtimeProvider provider, string key) => SecureStorage.Default.SetAsync(Key(provider), key.Trim());
 
-    public static void Clear() => SecureStorage.Default.Remove(Key);
+    public static void Clear(RealtimeProvider provider) => SecureStorage.Default.Remove(Key(provider));
 
     /// <summary>"sk-or-…1a2b": enough to recognise it, never enough to use it.</summary>
     public static string Mask(string key) => key.Length <= 10 ? "…" : key[..6] + "…" + key[^4..];
+}
+
+/// <summary>
+/// The last model list fetched from each provider. The list itself always comes live from the provider (Settings
+/// fetches it on opening and after a key is saved); this copy is only shown while the provider can't be reached.
+/// </summary>
+public sealed record LiveModelList(IReadOnlyList<RealtimeModelInfo> Models, DateTimeOffset FetchedAt)
+{
+    static string Key(RealtimeProvider provider) => "live-models-" + LiveProviders.Name(provider).ToLowerInvariant();
+
+    public static LiveModelList? Load(RealtimeProvider provider)
+    {
+        var json = Preferences.Default.Get(Key(provider), "");
+        try { return string.IsNullOrEmpty(json) ? null : JsonSerializer.Deserialize<LiveModelList>(json); }
+        catch (JsonException) { return null; }
+    }
+
+    public void Save(RealtimeProvider provider) => Preferences.Default.Set(Key(provider), JsonSerializer.Serialize(this));
 }
 
 /// <summary>The pairing (with the phone's AWS key) in SecureStorage, which Android backs with the Keystore.</summary>

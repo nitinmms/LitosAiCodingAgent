@@ -15,6 +15,8 @@ public enum VoiceRequestVerdict
 /// Decides whether a request taken off the queue may run (docs/ReadMe_VoiceDrive.md §5 timing
 /// rules, §12). The stale check matters most: the queue's 60 s retention is the first guard, this
 /// is the second, so a command can never run when the PC wakes up hours after it was spoken.
+/// A live-mode checkpoint the PC missed is not lost to this: the phone keeps it and resends it, freshly stamped,
+/// until it is acked (docs/ReadMe_VoiceDrive_S2S.md §8.1).
 /// </summary>
 public static class VoiceRequestFilter
 {
@@ -31,8 +33,14 @@ public static class VoiceRequestFilter
         if (request.V != VoiceProtocol.Version)
             return VoiceRequestVerdict.WrongVersion;
 
-        var knownType = request.Type is VoiceRequestTypes.Turn or VoiceRequestTypes.Cancel or VoiceRequestTypes.Ping;
-        if (!knownType || (request.Type == VoiceRequestTypes.Turn && string.IsNullOrWhiteSpace(request.Text)))
+        var wellFormed = request.Type switch
+        {
+            VoiceRequestTypes.Turn or VoiceRequestTypes.Ask => !string.IsNullOrWhiteSpace(request.Text),
+            VoiceRequestTypes.Cancel or VoiceRequestTypes.Ping or VoiceRequestTypes.Recall => true,
+            VoiceRequestTypes.Checkpoint => request.Checkpoint is { } cp && S2sHistoryIngest.IsValid(cp),
+            _ => false,
+        };
+        if (!wellFormed)
             return VoiceRequestVerdict.Malformed;
 
         if (!config.IsPaired(request.DeviceId))

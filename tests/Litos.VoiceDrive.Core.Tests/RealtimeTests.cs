@@ -29,6 +29,16 @@ public sealed class RealtimeTests
     }
 
     [Fact]
+    public void SessionUpdate_SendsFishSettingsOnlyToFish()
+    {
+        static bool HasFish(RealtimeOptions o) =>
+            JsonDocument.Parse(RealtimeProtocol.SessionUpdate(o)).RootElement.GetProperty("session").TryGetProperty("fish", out _);
+        Assert.True(HasFish(new RealtimeOptions()));
+        Assert.False(HasFish(new RealtimeOptions { Model = "google/gemini-3.8-live" }));
+        Assert.Equal("wss://openrouter.ai/api/alpha/realtime?model=google%2Fgemini-3.8-live", new RealtimeOptions { Model = "google/gemini-3.8-live" }.Url.ToString());
+    }
+
+    [Fact]
     public void Parse_ReadsTheProbesEvents()
     {
         Assert.Equal(new RealtimeEvent.SpeechStarted(526, "item_9c"),
@@ -63,10 +73,12 @@ public sealed class RealtimeTests
     public async Task Connect_DoesTheHandshake_ThenSendsAudio()
     {
         var server = new FakeServer();
-        await using var client = new FishRealtimeClient(server, new RealtimeOptions(), _ => { });
+        await using var client = RealtimeSessionBase.Create(new RealtimeOptions(), server, _ => { });
+        Assert.IsType<OpenRouterRealtimeSession>(client);
         await client.ConnectAsync("sk-test", CancellationToken.None);
 
-        Assert.Equal("sk-test", server.Bearer);
+        Assert.Equal("Bearer sk-test", server.Headers["Authorization"]);
+        Assert.Equal("openrouter.ai", server.Url!.Host);
         Assert.Equal("session.update", server.SentTypes[0]);
         client.SendAudio(new byte[960]);
         await Wait.Until(() => server.SentTypes.Contains("input_audio_buffer.append"), "audio is sent");
@@ -76,9 +88,120 @@ public sealed class RealtimeTests
     public async Task Connect_FailsWhenSetupIsRefused()
     {
         var server = new FakeServer { RefuseUpdate = true };
-        await using var client = new FishRealtimeClient(server, new RealtimeOptions(), _ => { });
+        await using var client = RealtimeSessionBase.Create(new RealtimeOptions(), server, _ => { });
         var ex = await Assert.ThrowsAsync<RealtimeSetupException>(() => client.ConnectAsync("k", CancellationToken.None));
         Assert.Contains("unsupported_option", ex.Message);
+    }
+
+    // ---------- Gemini Live ----------
+
+    static RealtimeOptions Gemini(string eagerness = "auto") =>
+        new() { Provider = RealtimeProvider.Gemini, Model = "gemini-3.8-live", Eagerness = eagerness, IdleTimeout = TimeSpan.FromMinutes(5), ConnectTimeout = TimeSpan.FromSeconds(5) };
+
+    [Fact]
+    public void GeminiSetup_AsksForAudio_BothTranscripts_AndTheModel()
+    {
+        var setup = JsonDocument.Parse(GeminiLiveTranslator.Setup(Gemini("high"))).RootElement.GetProperty("setup");
+        Assert.Equal("models/gemini-3.8-live", setup.GetProperty("model").GetString());
+        Assert.Equal("AUDIO", setup.GetProperty("generationConfig").GetProperty("responseModalities")[0].GetString());
+        Assert.True(setup.TryGetProperty("inputAudioTranscription", out _));
+        Assert.True(setup.TryGetProperty("outputAudioTranscription", out _));
+        Assert.Equal("END_SENSITIVITY_HIGH", setup.GetProperty("realtimeInputConfig").GetProperty("automaticActivityDetection").GetProperty("endOfSpeechSensitivity").GetString());
+        Assert.False(JsonDocument.Parse(GeminiLiveTranslator.Setup(Gemini())).RootElement.GetProperty("setup").TryGetProperty("realtimeInputConfig", out _));
+        Assert.StartsWith("wss://generativelanguage.googleapis.com/", Gemini().Url.ToString());
+        Assert.Null(Gemini().HourlyPrice); // billed by tokens
+    }
+
+    [Fact]
+    public void GeminiMessages_BecomeTheSameEventsAsOpenRouters()
+    {
+        var t = new GeminiLiveTranslator();
+        Assert.Equal([new RealtimeEvent.SpeechStarted(280, null)], t.Translate("""{"voiceActivity":{"type":"ACTIVITY_START","audioOffset":"0.280s"}}"""));
+        Assert.Equal([new RealtimeEvent.InputTranscript(" What time")], t.Translate("""{"serverContent":{"inputTranscription":{"text":" What time"}}}"""));
+
+        var first = t.Translate("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQID"}}]}}}""").ToList();
+        Assert.Equal(new RealtimeEvent.ResponseCreated("g1"), first[0]);
+        Assert.Equal([1, 2, 3], Assert.IsType<RealtimeEvent.AudioDelta>(first[1]).Pcm);
+        Assert.Equal([new RealtimeEvent.TranscriptDelta("g1", "It's ")], t.Translate("""{"serverContent":{"outputTranscription":{"text":"It's "}}}"""));
+        t.Translate("""{"serverContent":{"outputTranscription":{"text":"noon."}}}""").ToList();
+        Assert.Equal([new RealtimeEvent.TranscriptDone("g1", "It's noon."), new RealtimeEvent.ResponseDone("g1", "completed", null)],
+            t.Translate("""{"serverContent":{"turnComplete":true}}"""));
+
+        t.Translate("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AA=="}}]}}}""").ToList();
+        Assert.Equal([new RealtimeEvent.ResponseDone("g2", "cancelled", "turn_detected")], t.Translate("""{"serverContent":{"interrupted":true}}"""));
+        Assert.Empty(t.Translate("""{"serverContent":{"turnComplete":true}}""").OfType<RealtimeEvent.ResponseDone>()); // no turn open
+
+        Assert.Equal([new RealtimeEvent.FunctionCall("fc1", "ask_litos", """{"task":"x"}""")],
+            t.Translate("""{"toolCall":{"functionCalls":[{"id":"fc1","name":"ask_litos","args":{"task":"x"}}]}}"""));
+        Assert.IsType<RealtimeEvent.Other>(Assert.Single(t.Translate("""{"sessionResumptionUpdate":{}}""")));
+        Assert.IsType<RealtimeEvent.Other>(Assert.Single(t.Translate("{}")));
+    }
+
+    [Fact]
+    public void GeminiFunctionOutput_WrapsTheStringInAnObject()
+    {
+        var response = JsonDocument.Parse(GeminiLiveTranslator.FunctionOutput("fc1", "ask_litos", "done")).RootElement
+            .GetProperty("toolResponse").GetProperty("functionResponses")[0];
+        Assert.Equal("fc1", response.GetProperty("id").GetString());
+        Assert.Equal("ask_litos", response.GetProperty("name").GetString());
+        Assert.Equal("done", response.GetProperty("response").GetProperty("output").GetString());
+    }
+
+    [Fact]
+    public async Task GeminiConnect_SendsTheKeyAsAHeader_AndWaitsForSetupComplete()
+    {
+        var server = new FakeServer { Gemini = true };
+        await using var client = RealtimeSessionBase.Create(Gemini(), server, _ => { });
+        Assert.IsType<GeminiLiveSession>(client);
+        await client.ConnectAsync("g-key", CancellationToken.None);
+        Assert.Equal("g-key", server.Headers["x-goog-api-key"]);
+        Assert.False(server.Headers.ContainsKey("Authorization"));
+        client.SendAudio(new byte[960]);
+        await Wait.Until(() => server.SentKeys.Contains("realtimeInput"), "audio is sent");
+        Assert.Equal("setup", server.SentKeys[0]);
+    }
+
+    [Fact]
+    public async Task GeminiConnect_FailsWhenSetupIsRefused()
+    {
+        var server = new FakeServer { Gemini = true, RefuseUpdate = true };
+        await using var client = RealtimeSessionBase.Create(Gemini(), server, _ => { });
+        var ex = await Assert.ThrowsAsync<RealtimeSetupException>(() => client.ConnectAsync("k", CancellationToken.None));
+        Assert.Contains("not found", ex.Message);
+    }
+
+    [Fact]
+    public async Task GeminiDrive_UsesTheGeminiKey_HearsTheDriver_AndLeavesCostToTheProvider()
+    {
+        var server = new FakeServer { Gemini = true };
+        RealtimeProvider? askedFor = null;
+        await using var drive = new TestDrive(server, options: Gemini(), keyFor: p => { askedFor = p; return "g-key"; }).Start();
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+        Assert.Equal(RealtimeProvider.Gemini, askedFor);
+
+        server.Push("""{"serverContent":{"inputTranscription":{"text":"What's the "}}}""");
+        server.Push("""{"serverContent":{"inputTranscription":{"text":"time?"}}}""");
+        server.Push("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AAAA"}}]}}}""");
+        server.Push("""{"serverContent":{"outputTranscription":{"text":"It's noon."}}}""");
+        server.Push("""{"serverContent":{"turnComplete":true}}""");
+        await Wait.Until(() => drive.Said.Contains("It's noon."), "the reply's words");
+        Assert.Contains("What's the time?", drive.Heard);
+        Assert.Equal(1, drive.Audio.PlayedChunks);
+
+        server.Push("""{"toolCall":{"functionCalls":[{"id":"fc9","name":"ask_litos","args":{}}]}}""");
+        await Wait.Until(() => server.SentKeys.Contains("toolResponse"), "the call is answered");
+
+        await drive.DisposeAsync();
+        Assert.Null(drive.Drive.Stats.EstimatedUsd);
+    }
+
+    [Fact]
+    public void HourlyPrice_IsKnownOnlyForTimePricedModels()
+    {
+        Assert.Equal(1.20m, new RealtimeOptions().HourlyPrice);
+        Assert.Null(new RealtimeOptions { Model = "qwen/qwen-audio-3.1-realtime-flash" }.HourlyPrice);
+        Assert.Equal(2m, new RealtimeOptions { Model = "qwen/qwen-audio-3.1-realtime-flash", UsdPerHour = 2m }.HourlyPrice);
     }
 
     // ---------- drive ----------
@@ -143,7 +266,7 @@ public sealed class RealtimeTests
         Assert.Equal(1, server.Connects);
         Assert.False(drive.Io.CarOn);
         Assert.Equal(1, drive.Drive.Stats.Sessions);
-        Assert.True(drive.Drive.Stats.FishUsd > 0);
+        Assert.True(drive.Drive.Stats.EstimatedUsd > 0);
         await Task.Delay(300);
         Assert.Equal(1, server.Connects); // no reconnect without a wake
     }
@@ -221,17 +344,20 @@ public sealed class RealtimeTests
         readonly CancellationTokenSource _stop = new();
         Task _run = Task.CompletedTask;
 
-        public TestDrive(FakeServer server, TimeSpan? idle = null, string? key = "sk-test")
+        public TestDrive(FakeServer server, TimeSpan? idle = null, string? key = "sk-test", RealtimeOptions? options = null, Func<RealtimeProvider, string?>? keyFor = null)
         {
-            var options = new RealtimeOptions { IdleTimeout = idle ?? TimeSpan.FromMinutes(5), ConnectTimeout = TimeSpan.FromSeconds(5) };
-            Drive = new RealtimeDrive(Io, () => Audio, () => server, _ => Task.FromResult(key), () => options, _ => { });
+            options ??= new RealtimeOptions { IdleTimeout = idle ?? TimeSpan.FromMinutes(5), ConnectTimeout = TimeSpan.FromSeconds(5) };
+            Drive = new RealtimeDrive(Io, () => Audio, o => RealtimeSessionBase.Create(o, server, _ => { }),
+                (provider, _) => Task.FromResult(keyFor is null ? key : keyFor(provider)), () => options, _ => { });
             Drive.Said += Said.Add;
+            Drive.Heard += Heard.Add;
         }
 
         public FakeVoiceIo Io { get; } = new();
         public FakeAudio Audio { get; } = new();
         public RealtimeDrive Drive { get; }
         public ConcurrentBag<string> Said { get; } = new();
+        public ConcurrentBag<string> Heard { get; } = new();
 
         public TestDrive Start()
         {
@@ -241,6 +367,7 @@ public sealed class RealtimeTests
 
         public async ValueTask DisposeAsync()
         {
+            if (_stop.IsCancellationRequested) return;
             await _stop.CancelAsync();
             await _run.WaitAsync(TimeSpan.FromSeconds(5));
         }
@@ -264,40 +391,49 @@ public sealed class RealtimeTests
         public void Dispose() => _onFrame = null;
     }
 
-    /// <summary>A scripted OpenRouter realtime endpoint. A drive may connect to it more than once; each connect starts afresh.</summary>
+    /// <summary>
+    /// A scripted realtime endpoint: OpenRouter's events, or Gemini Live's when <see cref="Gemini"/> is set. A drive may
+    /// connect to it more than once; each connect starts afresh.
+    /// </summary>
     sealed class FakeServer : IRealtimeTransport
     {
         Channel<string?> _toClient = Channel.CreateUnbounded<string?>();
         readonly ConcurrentQueue<string> _sent = new();
         readonly TaskCompletionSource _handshake = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public bool RefuseUpdate, HoldHandshake;
+        public bool RefuseUpdate, HoldHandshake, Gemini;
         public HttpStatusCode? RefuseWith;
-        public string? Bearer;
+        public IReadOnlyDictionary<string, string> Headers = new Dictionary<string, string>();
+        public Uri? Url;
         public int Connects;
         public volatile bool Closed;
 
         public List<string> SentTypes => _sent.Select(m => JsonDocument.Parse(m).RootElement.GetProperty("type").GetString()!).ToList();
         public List<string> Appends => SentTypes.Where(t => t == "input_audio_buffer.append").ToList();
+        /// <summary>Gemini messages have no type: the first property names them (setup, realtimeInput, toolResponse).</summary>
+        public List<string> SentKeys => _sent.Select(m => JsonDocument.Parse(m).RootElement.EnumerateObject().First().Name).ToList();
         public string? CloseReason => "1000 client_closed";
 
         public void Push(string json) => _toClient.Writer.TryWrite(json);
         public void ReleaseHandshake() => _handshake.TrySetResult();
 
-        public async Task ConnectAsync(Uri url, string bearer, CancellationToken ct)
+        public async Task ConnectAsync(Uri url, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
         {
-            if (RefuseWith is { } status) throw new RealtimeConnectException(status, $"OpenRouter refused the connection: HTTP {(int)status} {status}.");
+            if (RefuseWith is { } status) throw new RealtimeConnectException(status, $"The server refused the connection: HTTP {(int)status} {status}.");
             Interlocked.Increment(ref Connects);
-            Bearer = bearer;
+            Url = url;
+            Headers = headers;
             Closed = false;
             _toClient = Channel.CreateUnbounded<string?>();
             if (HoldHandshake) await _handshake.Task.WaitAsync(ct);
-            Push("""{"type":"session.created","session":{}}""");
+            if (!Gemini) Push("""{"type":"session.created","session":{}}""");
         }
 
         public Task SendAsync(string message, CancellationToken ct)
         {
             _sent.Enqueue(message);
+            if (Gemini && message.StartsWith("{\"setup\""))
+                Push(RefuseUpdate ? """{"error":{"status":"NOT_FOUND","message":"model not found"}}""" : """{"setupComplete":{}}""");
             if (message.Contains("\"session.update\""))
                 Push(RefuseUpdate
                     ? """{"type":"error","error":{"code":"unsupported_option","message":"not supported"}}"""

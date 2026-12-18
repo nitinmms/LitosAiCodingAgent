@@ -67,7 +67,7 @@ else
     {
         <div class="card">
             <div class="h">Live mode (trial)</div>
-            <div class="line">Connected @live.Connected.TotalMinutes.ToString("0.0") min in @live.Sessions session@(live.Sessions == 1 ? "" : "s") · about $@live.FishUsd.ToString("0.00")</div>
+            <div class="line">Connected @live.Connected.TotalMinutes.ToString("0.0") min in @live.Sessions session@(live.Sessions == 1 ? "" : "s") · @(live.EstimatedUsd is { } usd ? "about $" + usd.ToString("0.00") : "billed by tokens: see " + (Host.Settings.Provider == RealtimeProvider.Gemini ? "Google AI Studio" : "OpenRouter") + " usage")</div>
             @if (live.LastWakeToReady is { } ready)
             {
                 <div class="line">Ready @ready.TotalSeconds.ToString("0.0") s after waking@(live.LastReplyLatency is { } reply ? $" · reply after {reply.TotalMilliseconds:0} ms" : "") · interrupted @live.BargeIns×</div>

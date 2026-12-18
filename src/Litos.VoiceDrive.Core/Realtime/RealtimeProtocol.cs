@@ -4,17 +4,25 @@ using System.Text.Json.Nodes;
 namespace Litos.VoiceDrive.Core.Realtime;
 
 /// <summary>
-/// Settings for a live speech-to-speech session (docs/ReadMe_VoiceDrive_S2S.md §5): Fish Audio Realtime1-Mini through
-/// OpenRouter's realtime alpha. Everything provider-specific is here and in <see cref="RealtimeProtocol"/>, so a change
-/// in the alpha (or a switch to another realtime model) stays out of the drive logic.
+/// Settings for a live speech-to-speech session (docs/ReadMe_VoiceDrive_S2S.md §5): any realtime model on OpenRouter's
+/// realtime alpha (Fish Audio Realtime1-Mini by default), or Gemini Live directly. Everything provider-specific is here,
+/// in <see cref="RealtimeProtocol"/> and in the sessions, so it stays out of the drive logic.
 /// </summary>
 public sealed record RealtimeOptions
 {
     public const string FishModel = "fish-audio/realtime-1-mini";
+    public const string DefaultGeminiModel = "gemini-3.8-live";
 
+    public RealtimeProvider Provider { get; init; } = RealtimeProvider.OpenRouter;
+
+    /// <summary>The model id as the provider lists it: "fish-audio/realtime-1-mini" on OpenRouter, "gemini-3.8-live" on Gemini.</summary>
     public string Model { get; init; } = FishModel;
 
-    public Uri Url => new($"wss://openrouter.ai/api/alpha/realtime?model={Uri.EscapeDataString(Model)}");
+    public bool IsFish => Provider == RealtimeProvider.OpenRouter && Model.StartsWith("fish-audio/", StringComparison.Ordinal);
+
+    public Uri Url => Provider == RealtimeProvider.Gemini
+        ? new(GeminiLiveSession.Endpoint)
+        : new($"wss://openrouter.ai/api/alpha/realtime?model={Uri.EscapeDataString(Model)}");
 
     public string Instructions { get; init; } = DefaultInstructions;
 
@@ -39,8 +47,24 @@ public sealed record RealtimeOptions
     /// <summary>OpenRouter's alpha ends a session at 30 minutes; close before that.</summary>
     public TimeSpan MaxSession { get; init; } = TimeSpan.FromMinutes(28);
 
-    /// <summary>OpenRouter's listed price for Fish Realtime1-Mini, per connected hour (2026-12-18).</summary>
-    public decimal UsdPerHour { get; init; } = 1.20m;
+    /// <summary>
+    /// Price per connected hour, for models billed by session time; null for models billed by tokens, whose cost
+    /// only the provider's usage page knows. Defaults to OpenRouter's listed price for the model (2026-12-18).
+    /// </summary>
+    public decimal? UsdPerHour { get; init; }
+
+    /// <summary><see cref="UsdPerHour"/> if set, else the listed per-time price of the model, else null.</summary>
+    public decimal? HourlyPrice => UsdPerHour ?? (Provider == RealtimeProvider.OpenRouter && TimePricedModels.TryGetValue(Model, out var price) ? price : null);
+
+    /// <summary>OpenRouter's speech-to-speech models priced by connected time, per hour, as listed on 2026-12-18.</summary>
+    public static IReadOnlyDictionary<string, decimal> TimePricedModels { get; } = new Dictionary<string, decimal>
+    {
+        [FishModel] = 1.20m,
+        ["openai/gpt-live-1"] = 3.00m,
+        ["x-ai/grok-voice"] = 4.80m,
+        ["elevenlabs/realtime-v1-mini"] = 4.80m,
+        ["google/gemini-live-duplex-1"] = 5.40m,
+    };
 
     public const string DefaultInstructions =
         "You are Litos, a friendly, concise companion talking to a driver in their car. "
@@ -63,6 +87,8 @@ public abstract record RealtimeEvent
     /// <summary>Text of what the assistant is about to say; it runs well ahead of the audio.</summary>
     public sealed record TranscriptDelta(string? ResponseId, string Text) : RealtimeEvent;
     public sealed record TranscriptDone(string? ResponseId, string Text) : RealtimeEvent;
+    /// <summary>Words the caller said, as the provider transcribed them (Gemini does; OpenRouter doesn't). May come in pieces.</summary>
+    public sealed record InputTranscript(string Text) : RealtimeEvent;
     public sealed record FunctionCall(string CallId, string Name, string Arguments) : RealtimeEvent;
     /// <summary><paramref name="Status"/> is completed, cancelled, failed or incomplete; a barge-in gives cancelled/turn_detected.</summary>
     public sealed record ResponseDone(string? ResponseId, string Status, string? Reason) : RealtimeEvent;
@@ -71,7 +97,7 @@ public abstract record RealtimeEvent
     public sealed record Other(string Type) : RealtimeEvent;
 }
 
-/// <summary>Builds client events and parses server events (OpenAI Realtime GA names, as Fish and OpenRouter use them).</summary>
+/// <summary>OpenRouter's realtime events (OpenAI Realtime GA names): builds client events and parses server events.</summary>
 public static class RealtimeProtocol
 {
     /// <summary>
@@ -103,9 +129,11 @@ public static class RealtimeProtocol
                 },
                 ["output"] = output,
             },
-            ["fish"] = new JsonObject { ["thinking"] = true, ["include_reasoning"] = false, ["language"] = "auto" },
             ["tools"] = tools ?? new JsonArray(),
         };
+        // Fish's own settings, only for Fish: another model would refuse them, and a refused option drops the whole update.
+        if (options.IsFish)
+            session["fish"] = new JsonObject { ["thinking"] = true, ["include_reasoning"] = false, ["language"] = "auto" };
         return new JsonObject { ["type"] = "session.update", ["session"] = session }.ToJsonString();
     }
 

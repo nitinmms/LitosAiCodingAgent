@@ -20,12 +20,19 @@ namespace Litos.Api.Channels.Voice;
 /// <see cref="HandleAsync"/> returns as soon as a turn is started; the replies are streamed in
 /// the background. That keeps the bridge's receive loop free, so a <c>cancel</c> for a running
 /// turn is picked up while that turn is still talking.
+///
+/// Live mode (docs/ReadMe_VoiceDrive_S2S.md §6–8) adds three requests: <c>ask</c> runs like a turn (or, with
+/// Background, as a background job), <c>recall</c> searches history without an agent turn, and <c>checkpoint</c>
+/// saves the live conversation into history and is acked only once it is saved.
 /// </summary>
 public sealed class VoiceSessionDriver(
     AgentWorker worker,
     IVoiceQueue queue,
     ILogger<VoiceSessionDriver> logger,
-    Func<DateTimeOffset>? clock = null)
+    Func<DateTimeOffset>? clock = null,
+    ITranscriptStore? transcripts = null,
+    VoiceJobs? jobs = null,
+    string? sessionsRoot = null)
 {
     public const string ChannelName = "voice";
     public static SessionOwner Owner { get; } = new(ChannelName);
@@ -53,10 +60,88 @@ public sealed class VoiceSessionDriver(
                 return;
 
             case VoiceRequestTypes.Turn:
+            case VoiceRequestTypes.Ask when request.Background != true:
                 await StartOrSteerAsync(request, ct);
+                return;
+
+            case VoiceRequestTypes.Ask:
+                await StartBackgroundAskAsync(request, ct);
+                return;
+
+            case VoiceRequestTypes.Recall:
+                await RecallAsync(request, ct);
+                return;
+
+            case VoiceRequestTypes.Checkpoint:
+                await CheckpointAsync(request, ct);
                 return;
         }
     }
+
+    /// <summary>ask_litos with background: a background job; the reply only says it started, the result comes as a notice.</summary>
+    private async Task StartBackgroundAskAsync(VoiceRequest request, CancellationToken ct)
+    {
+        await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Ack, request.TurnId, 0, null), ct);
+        string line;
+        if (jobs is null)
+        {
+            line = "Background tasks aren't available on this PC.";
+        }
+        else
+        {
+            var title = string.Join(' ', request.Text!.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(6));
+            var job = await jobs.StartAsync(title, request.Text!, request.SessionId, request.DeviceId);
+            line = job is null
+                ? $"Not started: {VoiceJobs.MaxRunning} background tasks are already running."
+                : $"Started background task {job.Id} (\"{job.Title}\"). Litos will report the result when it finishes.";
+        }
+        await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Say, request.TurnId, 1, line), ct);
+        await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Done, request.TurnId, 2, null), ct);
+    }
+
+    /// <summary>recall_conversations: a history search, no agent turn, so it is quick and works whatever the model is doing.</summary>
+    private async Task RecallAsync(VoiceRequest request, CancellationToken ct)
+    {
+        await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Ack, request.TurnId, 0, null), ct);
+        if (transcripts is null)
+        {
+            await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Error, request.TurnId, 1, "History isn't available on this PC."), ct);
+            await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Done, request.TurnId, 2, null), ct);
+            return;
+        }
+        string text;
+        try
+        {
+            text = await new History.ConversationHistoryTool(transcripts, sessionsRoot)
+                .RecallAsync(Owner, request.Text, request.Limit ?? 3, VoiceProtocol.LiveJourneyId(request.SessionId), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Voice recall failed for session {SessionId}", request.SessionId);
+            text = "Couldn't search the history just now.";
+        }
+        await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Say, request.TurnId, 1, text), ct);
+        await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Done, request.TurnId, 2, null), ct);
+    }
+
+    /// <summary>A live conversation checkpoint: saved into history, then acked. No ack means the phone keeps it and tries again.</summary>
+    private async Task CheckpointAsync(VoiceRequest request, CancellationToken ct)
+    {
+        if (transcripts is null) return;
+        try
+        {
+            var added = await new S2sHistoryIngest(transcripts).UpsertAsync(Owner, request.Checkpoint!, ct);
+            logger.LogInformation("Voice checkpoint {Version} of journey {JourneyId}: {Added} new lines",
+                request.Checkpoint!.Version, request.Checkpoint.JourneyId, added);
+            await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Ack, request.TurnId, 0, null), ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Voice checkpoint for journey {JourneyId} could not be saved", request.Checkpoint!.JourneyId);
+        }
+    }
+
+    private static VoiceReply Reply(string type, string turnId, int seq, string? text) => new(VoiceProtocol.Version, type, turnId, seq, text);
 
     /// <summary>The background reply stream of the session's running turn, or a completed task. For tests and shutdown.</summary>
     internal Task WhenTurnCompleteAsync(string sessionId) =>

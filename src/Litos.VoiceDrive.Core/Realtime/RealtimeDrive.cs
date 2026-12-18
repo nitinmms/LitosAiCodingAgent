@@ -28,7 +28,8 @@ public sealed record RealtimeStats
 {
     public int Sessions { get; init; }
     public TimeSpan Connected { get; init; }
-    public decimal FishUsd { get; init; }
+    /// <summary>Connected time × the model's hourly price; null for a model billed by tokens (see the provider's usage page).</summary>
+    public decimal? EstimatedUsd { get; init; }
     public TimeSpan? LastWakeToReady { get; init; }
     /// <summary>From the model deciding you'd stopped speaking to the first audio of its reply arriving.</summary>
     public TimeSpan? LastReplyLatency { get; init; }
@@ -45,8 +46,8 @@ public sealed class RealtimeDrive
 {
     readonly IVoiceIo _io;
     readonly Func<IRealtimeAudio> _newAudio;
-    readonly Func<IRealtimeTransport> _newTransport;
-    readonly Func<CancellationToken, Task<string?>> _apiKey;
+    readonly Func<RealtimeOptions, IRealtimeSession> _newSession;
+    readonly Func<RealtimeProvider, CancellationToken, Task<string?>> _apiKey;
     readonly Func<RealtimeOptions> _options;
     readonly Action<string> _log;
     readonly TimeProvider _clock;
@@ -56,12 +57,14 @@ public sealed class RealtimeDrive
     TaskCompletionSource _callStarted = NewSignal();
     volatile bool _interruptRequested;
 
-    public RealtimeDrive(IVoiceIo io, Func<IRealtimeAudio> newAudio, Func<IRealtimeTransport> newTransport,
-        Func<CancellationToken, Task<string?>> apiKey, Func<RealtimeOptions> options, Action<string> log, TimeProvider? clock = null)
+    /// <param name="newSession">Makes the session for the options' provider; usually <see cref="RealtimeSessionBase.Create"/> over a WebSocket.</param>
+    /// <param name="apiKey">The saved key for a provider, or null.</param>
+    public RealtimeDrive(IVoiceIo io, Func<IRealtimeAudio> newAudio, Func<RealtimeOptions, IRealtimeSession> newSession,
+        Func<RealtimeProvider, CancellationToken, Task<string?>> apiKey, Func<RealtimeOptions> options, Action<string> log, TimeProvider? clock = null)
     {
         _io = io;
         _newAudio = newAudio;
-        _newTransport = newTransport;
+        _newSession = newSession;
         _apiKey = apiKey;
         _options = options;
         _log = log;
@@ -77,6 +80,9 @@ public sealed class RealtimeDrive
 
     /// <summary>What the assistant said (its own transcript; may include words cut off by an interruption).</summary>
     public event Action<string>? Said;
+
+    /// <summary>What the driver said, when the provider transcribes it (Gemini does; OpenRouter doesn't).</summary>
+    public event Action<string>? Heard;
 
     /// <summary>Steering-wheel button or Talk on screen: wakes it without the wake word, or interrupts it while it talks.</summary>
     public void Press()
@@ -161,14 +167,15 @@ public sealed class RealtimeDrive
         SetState(RealtimeState.Connecting);
         _interruptRequested = false;
 
-        var key = await _apiKey(ct);
+        var key = await _apiKey(options.Provider, ct);
         if (string.IsNullOrWhiteSpace(key))
         {
-            Problem("No OpenRouter key: add one in Settings.");
+            Problem($"No {options.Provider} key: add one in Settings.");
             return;
         }
 
-        var client = new FishRealtimeClient(_newTransport(), options, _log);
+        _log($"Connecting to {options.Model} on {options.Provider}.");
+        var client = _newSession(options);
         IRealtimeAudio? audio = null;
         var buffer = new PostWakeBuffer(BytesFor(options, options.PostWakeBuffer));
         var live = false;
@@ -196,7 +203,7 @@ public sealed class RealtimeDrive
             }
             catch (RealtimeConnectException ex)
             {
-                Problem(ex.Fatal ? ex.Message + " Check the key and your OpenRouter credit." : ex.Message);
+                Problem(ex.Fatal ? ex.Message + $" Check the {options.Provider} key and its credit or access." : ex.Message);
                 return;
             }
             catch (RealtimeSetupException ex)
@@ -236,21 +243,22 @@ public sealed class RealtimeDrive
             {
                 var connected = _clock.GetElapsedTime(from);
                 var total = Stats.Connected + connected;
+                var price = options.HourlyPrice;
                 Stats = Stats with
                 {
                     Sessions = Stats.Sessions + 1,
                     Connected = total,
-                    FishUsd = Math.Round((decimal)total.TotalHours * options.UsdPerHour, 4),
+                    EstimatedUsd = price is { } p ? (Stats.EstimatedUsd ?? 0) + Math.Round((decimal)connected.TotalHours * p, 4) : Stats.EstimatedUsd,
                 };
-                _log($"Connected {connected.TotalSeconds:0} s this time (about ${(decimal)connected.TotalHours * options.UsdPerHour:0.000}); "
-                    + $"this drive {total.TotalMinutes:0.0} min, about ${Stats.FishUsd:0.00}.");
+                _log($"Connected {connected.TotalSeconds:0} s this time" + (price is { } hourly ? $" (about ${(decimal)connected.TotalHours * hourly:0.000})" : " (billed by tokens: see the provider's usage page)")
+                    + $"; this drive {total.TotalMinutes:0.0} min" + (Stats.EstimatedUsd is { } usd ? $", about ${usd:0.00} so far." : "."));
             }
             Changed?.Invoke();
         }
     }
 
     /// <summary>The live part: handles events until the session should close, and says why it closed.</summary>
-    async Task<string> ConverseAsync(FishRealtimeClient client, IRealtimeAudio audio, RealtimeOptions options, CancellationToken ct)
+    async Task<string> ConverseAsync(IRealtimeSession client, IRealtimeAudio audio, RealtimeOptions options, CancellationToken ct)
     {
         var events = client.Events;
         var readyAt = _clock.GetTimestamp();
@@ -260,6 +268,13 @@ public sealed class RealtimeDrive
         var cancelled = new HashSet<string>();
         long? stoppedAt = null;
         long? quietSince = null;
+        var heard = new System.Text.StringBuilder();
+        void FlushHeard()
+        {
+            var text = heard.ToString().Trim();
+            heard.Clear();
+            if (text.Length > 0) Heard?.Invoke(text);
+        }
         var tick = TimeSpan.FromMilliseconds(200);
 
         while (true)
@@ -294,7 +309,12 @@ public sealed class RealtimeDrive
                         callerSpeaking = false;
                         stoppedAt = _clock.GetTimestamp();
                         break;
+                    case RealtimeEvent.InputTranscript words:
+                        heard.Append(words.Text);
+                        quietSince = null; // the driver is talking, even if no speech event came
+                        break;
                     case RealtimeEvent.ResponseCreated created:
+                        FlushHeard();
                         responseActive = true;
                         currentResponse = created.ResponseId;
                         break;
@@ -315,12 +335,13 @@ public sealed class RealtimeDrive
                         break;
                     case RealtimeEvent.ResponseDone done:
                         responseActive = false;
+                        if (done.Status == "cancelled" && audio.IsPlaying) audio.Flush(); // in case no speech event came first
                         if (done.ResponseId == currentResponse) currentResponse = null;
                         if (done.Status != "completed") _log($"Reply {done.Status}" + (done.Reason is { } why ? $" ({why})." : "."));
                         break;
                     case RealtimeEvent.FunctionCall call:
                         // No tools are offered in the car check; answer so the model isn't left waiting.
-                        client.SendFunctionOutput(call.CallId, "{\"status\":\"unavailable\",\"message\":\"Tools are not available yet.\"}");
+                        client.SendFunctionOutput(call.CallId, call.Name, "{\"status\":\"unavailable\",\"message\":\"Tools are not available yet.\"}");
                         break;
                     case RealtimeEvent.Error error:
                         _log($"Realtime error: {error.Code} {error.Message}");

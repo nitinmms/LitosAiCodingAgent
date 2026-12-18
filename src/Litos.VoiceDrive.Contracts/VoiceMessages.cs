@@ -5,7 +5,10 @@ namespace Litos.VoiceDrive.Contracts;
 
 /// <summary>
 /// Phone → PC, on the requests queue (docs/ReadMe_VoiceDrive.md §5). One record for every
-/// <see cref="VoiceRequestTypes"/> value; <see cref="Text"/> is only set for a turn.
+/// <see cref="VoiceRequestTypes"/> value. <see cref="Text"/> is the question of a turn, the task of an
+/// <see cref="VoiceRequestTypes.Ask"/> or the query of a <see cref="VoiceRequestTypes.Recall"/>. The trailing fields
+/// belong to live mode's requests (docs/ReadMe_VoiceDrive_S2S.md §6–8); they are left out of the JSON when null, so
+/// older messages are unchanged and an older PC simply drops the new types.
 /// </summary>
 public sealed record VoiceRequest(
     int V,
@@ -14,8 +17,29 @@ public sealed record VoiceRequest(
     string SessionId,
     string TurnId,
     string? Text,
-    DateTimeOffset SentAt)
+    DateTimeOffset SentAt,
+    bool? Background = null,
+    int? Limit = null,
+    VoiceCheckpoint? Checkpoint = null)
 {
+    /// <summary>
+    /// Live mode's ask_litos: a task for Litos. Answered like a turn (ack, say…, done). With
+    /// <paramref name="background"/> the work runs as a background job and its result comes later as a notice.
+    /// </summary>
+    public static VoiceRequest Ask(string deviceId, string sessionId, string turnId, string task, bool background, DateTimeOffset sentAt) =>
+        new(VoiceProtocol.Version, VoiceRequestTypes.Ask, deviceId, sessionId, turnId, task, sentAt, Background: background);
+
+    /// <summary>Live mode's recall_conversations: earlier conversations about <paramref name="query"/>, or the most recent ones when it's empty.</summary>
+    public static VoiceRequest Recall(string deviceId, string sessionId, string turnId, string query, int limit, DateTimeOffset sentAt) =>
+        new(VoiceProtocol.Version, VoiceRequestTypes.Recall, deviceId, sessionId, turnId, query, sentAt, Limit: limit);
+
+    /// <summary>
+    /// Live mode's conversation so far, to keep in Litos's history. Answered with an ack once it is saved. The phone
+    /// resends until acked; each attempt needs its own <paramref name="turnId"/>, or SQS drops it as a duplicate.
+    /// </summary>
+    public static VoiceRequest ForCheckpoint(string deviceId, string sessionId, string turnId, VoiceCheckpoint checkpoint, DateTimeOffset sentAt) =>
+        new(VoiceProtocol.Version, VoiceRequestTypes.Checkpoint, deviceId, sessionId, turnId, null, sentAt, Checkpoint: checkpoint);
+
     public static VoiceRequest Turn(string deviceId, string sessionId, string turnId, string text, DateTimeOffset sentAt) =>
         new(VoiceProtocol.Version, VoiceRequestTypes.Turn, deviceId, sessionId, turnId, text, sentAt);
 
@@ -34,7 +58,30 @@ public static class VoiceRequestTypes
     public const string Turn = "turn";
     public const string Cancel = "cancel";
     public const string Ping = "ping";
+    public const string Ask = "ask";
+    public const string Recall = "recall";
+    public const string Checkpoint = "checkpoint";
 }
+
+/// <summary>
+/// Live mode's conversation for Litos's history (docs/ReadMe_VoiceDrive_S2S.md §8.1): the turns so far, by stable
+/// sequence number, so a resent or overlapping checkpoint adds nothing twice. One journey is one conversation in
+/// history, however many times the live session was closed and reopened.
+/// </summary>
+public sealed record VoiceCheckpoint(string JourneyId, int Version, IReadOnlyList<VoiceTurnLine> Turns, string? Summary = null, VoiceCost? Cost = null)
+{
+    /// <summary>More turns than this go in more than one checkpoint (SQS messages are at most 256 KB).</summary>
+    public const int MaxTurns = 200;
+}
+
+/// <summary>
+/// One thing said. <paramref name="Role"/> is "user" or "assistant". <paramref name="Incomplete"/> marks an answer cut off
+/// by the driver: <paramref name="Text"/> is then only what was heard (as far as the phone could tell).
+/// </summary>
+public sealed record VoiceTurnLine(int Seq, string Role, string Text, DateTimeOffset At, bool Incomplete = false);
+
+/// <summary>What live mode has cost this journey so far: the Fish estimate from connected time, and transcription as billed.</summary>
+public sealed record VoiceCost(double ConnectedSeconds, decimal FishUsd, decimal TranscriptionUsd);
 
 /// <summary>
 /// PC → phone, on the replies queue. <see cref="Seq"/> orders the replies of one turn. <see cref="File"/> is
@@ -101,6 +148,19 @@ public sealed record VoicePairingPayload(
 public static class VoiceProtocol
 {
     public const int Version = 1;
+
+    /// <summary>
+    /// Live mode sends all of a journey's requests on session <c>ask-{journeyId}</c>: it is the Litos session its
+    /// ask_litos turns run in (so Litos keeps context across a drive), and it tells the PC which journey is asking.
+    /// The journey's conversation itself is kept as <c>s2s-{journeyId}</c> (see <see cref="VoiceCheckpoint"/>).
+    /// </summary>
+    public const string LiveSessionPrefix = "ask-";
+
+    public static string LiveSessionId(string journeyId) => LiveSessionPrefix + journeyId;
+
+    /// <summary>The journey id of a live-mode session id, or null for a classic drive's.</summary>
+    public static string? LiveJourneyId(string sessionId) =>
+        sessionId.StartsWith(LiveSessionPrefix, StringComparison.Ordinal) ? sessionId[LiveSessionPrefix.Length..] : null;
 
     public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
     {

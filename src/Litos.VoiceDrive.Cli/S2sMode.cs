@@ -6,11 +6,13 @@ using NAudio.Wave;
 
 /// <summary>
 /// <c>--s2s</c>: the speech-to-speech car check (docs/ReadMe_VoiceDrive_S2S.md, M0) on a PC, against the real OpenRouter
-/// realtime endpoint, using the same <see cref="RealtimeDrive"/> as the phone. The key comes from OPENROUTER_API_KEY.
+/// realtime endpoint (or Gemini Live directly with --provider gemini), using the same <see cref="RealtimeDrive"/> as the
+/// phone. The key comes from OPENROUTER_API_KEY, or GEMINI_API_KEY / GOOGLE_API_KEY for Gemini.
 ///
+///   litos-voice --s2s --models [--provider gemini]   lists the speech-to-speech models the key can use, then quits.
 ///   litos-voice --s2s                       PC microphone and speakers (use headphones: there is no echo cancelling).
 ///                                           Enter wakes it (or interrupts it while it talks); q + Enter quits.
-///   litos-voice --s2s --wav a.wav --wav b.wav --wav !c.wav [--out run.wav] [--idle 8] [--eagerness low]
+///   litos-voice --s2s --wav a.wav --wav b.wav --wav !c.wav [--out run.wav] [--idle 8] [--eagerness low] [--provider gemini] [--model gemini-4-live]
 ///                                           plays the clips as the driver's speech, one after each reply; a clip
 ///                                           starting with ! is said over the reply, 2 s into it (barge-in). Writes a
 ///                                           stereo WAV (left: what was sent, right: what came back) and prints timings.
@@ -19,17 +21,29 @@ static class S2sMode
 {
     public static async Task<int> RunAsync(string[] args)
     {
-        var key = Environment.GetEnvironmentVariable("OPENROUTER_API_KEY");
+        var provider = string.Equals(Value(args, "--provider"), "gemini", StringComparison.OrdinalIgnoreCase) ? RealtimeProvider.Gemini : RealtimeProvider.OpenRouter;
+        var key = provider == RealtimeProvider.Gemini
+            ? Environment.GetEnvironmentVariable("GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GOOGLE_API_KEY")
+            : Environment.GetEnvironmentVariable("OPENROUTER_API_KEY");
         if (string.IsNullOrWhiteSpace(key))
         {
-            Console.Error.WriteLine("Set OPENROUTER_API_KEY first.");
+            Console.Error.WriteLine(provider == RealtimeProvider.Gemini ? "Set GEMINI_API_KEY first." : "Set OPENROUTER_API_KEY first.");
             return 2;
+        }
+        if (args.Contains("--models"))
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            foreach (var m in await RealtimeModelCatalog.ListAsync(http, provider, key, CancellationToken.None))
+                Console.WriteLine($"{m.Id,-50} {m.Name}");
+            return 0;
         }
         var clips = Values(args, "--wav").ToList();
         var options = new RealtimeOptions
         {
+            Provider = provider,
             IdleTimeout = TimeSpan.FromSeconds(double.Parse(Value(args, "--idle") ?? (clips.Count > 0 ? "8" : "60"))),
             Eagerness = Value(args, "--eagerness") ?? "auto",
+            Model = Value(args, "--model") ?? (provider == RealtimeProvider.Gemini ? RealtimeOptions.DefaultGeminiModel : RealtimeOptions.FishModel),
         };
         var clock = Stopwatch.StartNew();
         void Print(string line) => Console.WriteLine($"{clock.Elapsed.TotalSeconds,7:0.00}s  {line}");
@@ -49,8 +63,10 @@ static class S2sMode
             audio = new SoundCardAudio(options.SampleRate);
         }
 
-        var drive = new RealtimeDrive(io, () => audio, () => new WebSocketTransport(), _ => Task.FromResult<string?>(key), () => options, m => Print("(log) " + m));
+        var drive = new RealtimeDrive(io, () => audio, o => RealtimeSessionBase.Create(o, new WebSocketTransport(), m => Print("(log) " + m)),
+            (_, _) => Task.FromResult<string?>(key), () => options, m => Print("(log) " + m));
         drive.Said += text => Print("Litos: " + text);
+        drive.Heard += text => Print("You: " + text);
         var lastState = RealtimeState.Stopped;
         drive.Changed += () =>
         {
@@ -83,7 +99,8 @@ static class S2sMode
         await run;
 
         var stats = drive.Stats;
-        Print($"Done. Sessions {stats.Sessions}, connected {stats.Connected.TotalSeconds:0} s, about ${stats.FishUsd:0.000}; "
+        Print($"Done. Sessions {stats.Sessions}, connected {stats.Connected.TotalSeconds:0} s, "
+            + (stats.EstimatedUsd is { } usd ? $"about ${usd:0.000}; " : "billed by tokens (see the provider's usage page); ")
             + $"wake to ready {stats.LastWakeToReady?.TotalSeconds:0.0} s; last reply started {stats.LastReplyLatency?.TotalMilliseconds:0} ms after speech ended; barge-ins {stats.BargeIns}.");
         if (drive.LastProblem is { } problem) Print("Problem: " + problem);
         if (script is not null)

@@ -188,7 +188,7 @@ public sealed class DriveHost
 
     /// <summary>
     /// Live mode (docs/ReadMe_VoiceDrive_S2S.md, car check): the same wake word, car link, buttons and call handling as
-    /// a classic drive, but a live conversation with Fish through OpenRouter, opened on the wake word and closed after a
+    /// a classic drive, but a live conversation with the chosen model (OpenRouter or Gemini), opened on the wake word and closed after a
     /// quiet minute. No PC involved yet.
     /// </summary>
     async Task RunLiveDriveAsync()
@@ -202,8 +202,9 @@ public sealed class DriveHost
         {
             _detector ??= await LoadDetectorAsync();
             io = new AndroidVoiceIo(_ctx, _detector, _car, () => Settings, Log.Write);
-            var live = new RealtimeDrive(io, () => new AndroidRealtimeAudio(24000, Log.Write), () => new WebSocketTransport(),
-                _ => OpenRouterKeyStore.LoadAsync(), () => Settings.ToRealtimeOptions(), Log.Write);
+            var live = new RealtimeDrive(io, () => new AndroidRealtimeAudio(24000, Log.Write),
+                o => RealtimeSessionBase.Create(o, new WebSocketTransport(), Log.Write),
+                (provider, _) => LiveKeyStore.LoadAsync(provider), () => Settings.ToRealtimeOptions(), Log.Write);
             live.Changed += () =>
             {
                 State = live.State switch
@@ -222,12 +223,17 @@ public sealed class DriveHost
                 Add("Litos", text);
                 Changed?.Invoke();
             };
+            live.Heard += text =>
+            {
+                Add("You", text);
+                Changed?.Invoke();
+            };
             _live = live;
             buttons = new MediaButtons(_ctx, live.Press, Log.Write);
             buttons.Start();
             calls = new CallWatcher(_ctx, live.CallStarted, live.CallEnded, Log.Write);
             calls.Start();
-            Log.Write($"Live drive started ({Settings.ToRealtimeOptions().Model}, quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
+            Log.Write($"Live drive started ({Settings.LiveModel} on {LiveProviders.Name(Settings.Provider)}, quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
             await live.RunAsync(stop.Token);
         }
         catch (Exception ex)
@@ -245,30 +251,58 @@ public sealed class DriveHost
             _stop = null;
             Driving = false;
             State = DriveState.Stopped;
-            Log.Write("Live drive stopped." + (LiveStats is { } s ? $" Connected {s.Connected.TotalMinutes:0.0} min in {s.Sessions} session(s), about ${s.FishUsd:0.00}." : ""));
+            Log.Write("Live drive stopped." + (LiveStats is { } s ? $" Connected {s.Connected.TotalMinutes:0.0} min in {s.Sessions} session(s)"
+                + (s.EstimatedUsd is { } usd ? $", about ${usd:0.00}." : ", billed by tokens (see the provider's usage page).") : ""));
             _ctx.StopService(new Intent(_ctx, typeof(DriveService)));
             Changed?.Invoke();
         }
     }
 
-    /// <summary>The Settings screen's live-mode Test: opens a session with the saved key and closes it at once (a few seconds, billed).</summary>
+    /// <summary>The Settings screen's live-mode Test: opens a session on the chosen model with the saved key and closes it at once (a few seconds, billed).</summary>
     public async Task<string> TestLiveAsync()
     {
-        var key = await OpenRouterKeyStore.LoadAsync();
-        if (key is null) return "Save your OpenRouter key first.";
+        var options = Settings.ToRealtimeOptions();
+        var provider = LiveProviders.Name(options.Provider);
+        var key = await LiveKeyStore.LoadAsync(options.Provider);
+        if (key is null) return $"Save your {provider} key first.";
         var started = DateTime.Now;
-        await using var client = new FishRealtimeClient(new WebSocketTransport(), Settings.ToRealtimeOptions(), Log.Write);
+        await using var client = RealtimeSessionBase.Create(options, new WebSocketTransport(), Log.Write);
         try
         {
             await client.ConnectAsync(key, CancellationToken.None);
             var took = DateTime.Now - started;
-            Log.Write($"Live test: session ready in {took.TotalSeconds:0.0} s.");
-            return $"Connected to Fish in {took.TotalSeconds:0.0} s, then closed.";
+            Log.Write($"Live test: {options.Model} on {provider} ready in {took.TotalSeconds:0.0} s.");
+            return $"Connected to {options.Model} in {took.TotalSeconds:0.0} s, then closed.";
         }
         catch (Exception ex) when (ex is RealtimeConnectException or RealtimeSetupException or System.Net.WebSockets.WebSocketException)
         {
             Log.Write("Live test failed: " + ex.Message);
-            return ex is RealtimeConnectException { Fatal: true } ? ex.Message + " Check the key and your OpenRouter credit." : ex.Message;
+            return ex is RealtimeConnectException { Fatal: true } ? ex.Message + $" Check the {provider} key and its credit or access." : ex.Message;
+        }
+    }
+
+    static readonly HttpClient ModelHttp = new() { Timeout = TimeSpan.FromSeconds(20) };
+
+    /// <summary>
+    /// Fetches the provider's current list of speech-to-speech models with the saved key and keeps a copy for when the
+    /// provider can't be reached. Returns the list and, if the fetch failed, why (the saved copy is returned then).
+    /// </summary>
+    public async Task<(LiveModelList? List, string? Problem)> RefreshModelsAsync(RealtimeProvider provider)
+    {
+        var key = await LiveKeyStore.LoadAsync(provider);
+        if (key is null) return (null, null);
+        try
+        {
+            var list = new LiveModelList(await RealtimeModelCatalog.ListAsync(ModelHttp, provider, key, CancellationToken.None), DateTimeOffset.Now);
+            list.Save(provider);
+            Log.Write($"{LiveProviders.Name(provider)} lists {list.Models.Count} live models.");
+            return (list, null);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            var problem = ex is TaskCanceledException ? "No answer within 20 s." : ex.Message;
+            Log.Write($"{LiveProviders.Name(provider)} model list failed: {problem}");
+            return (LiveModelList.Load(provider), problem);
         }
     }
 

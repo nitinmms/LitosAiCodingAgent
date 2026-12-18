@@ -1,6 +1,7 @@
 @page "/settings"
 @implements IDisposable
 @inject NavigationManager Nav
+@using Litos.VoiceDrive.Core.Realtime
 
 <div class="top">
     <div style="display:flex;align-items:center;gap:8px">
@@ -14,28 +15,47 @@
 <section class="sec">
     <h2>Voice mode</h2>
     <div class="row">
-        <label class="lbl" for="mode">How Voice Drive talks<span class="sub">Classic: your question goes to Litos on your PC. Live (trial): a natural back-and-forth with Fish Audio through OpenRouter; you can talk over it. Live has no PC tools or memory yet. Applies from the next Start.</span></label>
+        <label class="lbl" for="mode">How Voice Drive talks<span class="sub">Classic: your question goes to Litos on your PC. Live (trial): a natural back-and-forth with a speech-to-speech model you choose below; you can talk over it. Live has no PC tools or memory yet. Applies from the next Start.</span></label>
         <select id="mode" value="@S.VoiceMode" @onchange="e => Update(s => s with { VoiceMode = e.Value!.ToString()! })">
             <option value="@VoiceModes.Classic">Classic</option><option value="@VoiceModes.Live">Live (trial)</option>
         </select>
     </div>
     @if (S.Live)
     {
-        <div class="row col">
-            <div class="lbl">OpenRouter key<span class="sub">Your own key, kept in the phone's secure storage. Live mode costs about $1.20 per connected hour, billed to it; it connects only after the wake word.</span></div>
-            @if (_maskedKey is not null)
-            {
-                <div class="rowbtns"><span class="val">@_maskedKey</span>
-                    <button class="small" disabled="@_testingLive" @onclick="TestLive">@(_testingLive ? "Testing…" : "Test")</button>
-                    <button class="small danger" @onclick="ClearKey">Remove</button></div>
-            }
-            else
-            {
-                <div class="rowbtns"><input type="password" autocomplete="off" placeholder="sk-or-…" @bind="_newKey" />
-                    <button class="small" disabled="@string.IsNullOrWhiteSpace(_newKey)" @onclick="SaveKey">Save</button></div>
-            }
-            @if (_liveResult is not null) { <span class="sub">@_liveResult</span> }
+        <div class="row">
+            <label class="lbl" for="provider">Live model from<span class="sub">Each needs its own key below. Applies from the next Start.</span></label>
+            <select id="provider" value="@S.LiveProvider" @onchange="e => Update(s => s with { LiveProvider = e.Value!.ToString()! })">
+                <option value="@LiveProviders.OpenRouter">OpenRouter</option><option value="@LiveProviders.Gemini">Gemini (Google)</option>
+            </select>
         </div>
+        @foreach (var prov in Providers)
+        {
+            var st = _live[prov];
+            var chosen = Chosen(prov);
+            <div class="row col @(S.Provider == prov ? "" : "dim")">
+                <div class="lbl">@LiveProviders.Name(prov) key@(S.Provider == prov ? " (in use)" : "")<span class="sub">@KeyHint(prov)</span></div>
+                @if (st.MaskedKey is not null)
+                {
+                    <div class="rowbtns"><span class="val">@st.MaskedKey</span>
+                        @if (S.Provider == prov) { <button class="small" disabled="@_testingLive" @onclick="TestLive">@(_testingLive ? "Testing…" : "Test")</button> }
+                        <button class="small danger" @onclick="() => ClearKey(prov)">Remove</button></div>
+                    <label class="lbl" for="@("model-" + prov)">Model<span class="sub">@ListHint(prov)</span></label>
+                    <div class="rowbtns">
+                        <select id="@("model-" + prov)" value="@chosen" @onchange="e => ChooseModel(prov, e.Value!.ToString()!)">
+                            @foreach (var m in ModelOptions(prov)) { <option value="@m.Id">@m.Name</option> }
+                        </select>
+                        <button class="small" disabled="@st.Loading" @onclick="() => LoadModels(prov)">@(st.Loading ? "Loading…" : "Refresh")</button>
+                    </div>
+                    <span class="sub">@PriceHint(prov, chosen)</span>
+                }
+                else
+                {
+                    <div class="rowbtns"><input type="password" autocomplete="off" placeholder="@(prov == RealtimeProvider.Gemini ? "AIza…" : "sk-or-…")" @bind="st.NewKey" />
+                        <button class="small" disabled="@string.IsNullOrWhiteSpace(st.NewKey)" @onclick="() => SaveKey(prov)">Save</button></div>
+                }
+                @if (st.Result is not null) { <span class="sub">@st.Result</span> }
+            </div>
+        }
         <div class="row">
             <label class="lbl" for="idle">Disconnect after quiet<span class="sub">Shorter costs less; longer reconnects less often</span></label>
             <select id="idle" value="@S.LiveIdleSeconds" @onchange="e => Update(s => s with { LiveIdleSeconds = int.Parse(e.Value!.ToString()!) })">
@@ -139,47 +159,117 @@
 
     static float Threshold(int sensitivity) => 0.85f - sensitivity * 0.05f;
 
-    string? _maskedKey, _newKey, _liveResult;
+    static readonly RealtimeProvider[] Providers = [RealtimeProvider.OpenRouter, RealtimeProvider.Gemini];
+
+    sealed class LiveKeyState
+    {
+        public string? MaskedKey, NewKey, Result, ListProblem;
+        public LiveModelList? List;
+        public bool Loading;
+    }
+
+    readonly Dictionary<RealtimeProvider, LiveKeyState> _live = Providers.ToDictionary(p => p, _ => new LiveKeyState());
     bool _testingLive;
 
     protected override async Task OnInitializedAsync()
     {
         Host.Changed += Refresh;
-        if (await OpenRouterKeyStore.LoadAsync() is { } key) _maskedKey = OpenRouterKeyStore.Mask(key);
+        foreach (var p in Providers)
+        {
+            if (await LiveKeyStore.LoadAsync(p) is not { } key) continue;
+            _live[p].MaskedKey = LiveKeyStore.Mask(key);
+            _live[p].List = LiveModelList.Load(p); // shown only until the live list arrives
+            _ = LoadModels(p);                       // the list always comes fresh from the provider
+        }
     }
 
-    async Task SaveKey()
+    async Task SaveKey(RealtimeProvider p)
     {
-        var key = _newKey?.Trim();
-        _newKey = null;
+        var st = _live[p];
+        var key = st.NewKey?.Trim();
+        st.NewKey = null;
         if (string.IsNullOrEmpty(key)) return;
         try
         {
-            await OpenRouterKeyStore.SaveAsync(key);
-            _maskedKey = OpenRouterKeyStore.Mask(key);
-            _liveResult = "Saved. Tap Test to check it (a few seconds of billed time).";
+            await LiveKeyStore.SaveAsync(p, key);
+            st.MaskedKey = LiveKeyStore.Mask(key);
+            st.Result = "Saved. Loading its models…";
         }
         catch (Exception ex)
         {
-            _liveResult = "Couldn't save the key securely: " + ex.Message; // never fall back to plain settings
+            st.Result = "Couldn't save the key securely: " + ex.Message; // never fall back to plain settings
+            return;
         }
+        await LoadModels(p);
+        if (st.ListProblem is null) st.Result = S.Provider == p ? "Saved. Tap Test to check a live session (a few seconds of billed time)." : "Saved.";
     }
 
-    void ClearKey()
+    void ClearKey(RealtimeProvider p)
     {
-        OpenRouterKeyStore.Clear();
-        _maskedKey = null;
-        _liveResult = "Key removed.";
+        LiveKeyStore.Clear(p);
+        _live[p] = new LiveKeyState { Result = "Key removed." };
     }
 
     async Task TestLive()
     {
         _testingLive = true;
-        _liveResult = null;
-        try { _liveResult = await Host.TestLiveAsync(); }
-        catch (Exception ex) { _liveResult = ex.Message; }
+        _live[S.Provider].Result = null;
+        try { _live[S.Provider].Result = await Host.TestLiveAsync(); }
+        catch (Exception ex) { _live[S.Provider].Result = ex.Message; }
         _testingLive = false;
     }
+
+    async Task LoadModels(RealtimeProvider p)
+    {
+        var st = _live[p];
+        if (st.Loading) return;
+        st.Loading = true;
+        Refresh();
+        try
+        {
+            var (list, problem) = await Host.RefreshModelsAsync(p);
+            st.List = list ?? st.List;
+            st.ListProblem = problem;
+        }
+        finally
+        {
+            st.Loading = false;
+            Refresh();
+        }
+    }
+
+    string Chosen(RealtimeProvider p) => p == RealtimeProvider.Gemini ? S.LiveGeminiModel : S.LiveOpenRouterModel;
+
+    void ChooseModel(RealtimeProvider p, string id) =>
+        Update(s => p == RealtimeProvider.Gemini ? s with { LiveGeminiModel = id } : s with { LiveOpenRouterModel = id });
+
+    /// <summary>The provider's list, plus the chosen model if the list doesn't have it (yet, or any more).</summary>
+    IEnumerable<RealtimeModelInfo> ModelOptions(RealtimeProvider p)
+    {
+        var models = _live[p].List?.Models ?? [];
+        var chosen = Chosen(p);
+        if (!models.Any(m => m.Id == chosen))
+            yield return new RealtimeModelInfo(chosen, _live[p].List is null ? chosen : chosen + " (not in the current list)");
+        foreach (var m in models) yield return m;
+    }
+
+    string ListHint(RealtimeProvider p)
+    {
+        var st = _live[p];
+        if (st.Loading) return $"Getting {LiveProviders.Name(p)}'s current list…";
+        if (st.ListProblem is { } problem)
+            return st.List is { } saved ? $"Couldn't refresh ({problem}); showing the list from {saved.FetchedAt.ToLocalTime():d MMM HH:mm}." : $"Couldn't get the list: {problem}";
+        return st.List is { } list ? $"{list.Models.Count} speech-to-speech models from {LiveProviders.Name(p)}, as of {list.FetchedAt.ToLocalTime():HH:mm}." : "";
+    }
+
+    static string KeyHint(RealtimeProvider p) => p == RealtimeProvider.Gemini
+        ? "Your own Gemini API key from Google AI Studio, kept in the phone's secure storage. Connects only after the wake word; usage is billed to that key."
+        : "Your own key, kept in the phone's secure storage. Connects only after the wake word; usage is billed to it.";
+
+    static string PriceHint(RealtimeProvider p, string model) =>
+        new RealtimeOptions { Provider = p, Model = model }.HourlyPrice is { } hourly
+            ? $"About ${hourly:0.00} per connected hour."
+            : "Billed by audio tokens, not by time: check the provider's usage page after a drive.";
 
     void Refresh() => InvokeAsync(StateHasChanged);
 
