@@ -517,6 +517,11 @@ Android app, and then talks about it. Up to 25 MB each.
 **On the PC (`SharedFileIntake`)**
 - The file goes to `/workspace/from-phone/`, with a readable `.md` copy beside documents and photos. Both voice
   prompts tell Litos to look there, so "make a PDF of the file I shared" works through `ask_litos`.
+- **Long files are not summarised whole.** Over 12,000 characters, the model writes short notes on the opening only,
+  and the notes say so. Anything deeper goes through `ask_litos`, which searches the readable copy and reads around
+  the matches, so nothing is read until it's asked about. The price is a wait of some seconds for those answers.
+- PDFs are read with PdfPig (`PdfText` in Litos.Tools, so in every face): MarkItDown lost the spaces of LaTeX PDFs,
+  which left text that couldn't be searched. Each page starts with a `[Page n]` line.
 - Documents go through the attachment converter. Notes are written, and photos described, by the model Litos runs on
   at the moment, so **photos need a model that takes images**.
 - A web link travels as a `.weblink` file. `WebPageReader` opens the page and keeps the article. It has no browser

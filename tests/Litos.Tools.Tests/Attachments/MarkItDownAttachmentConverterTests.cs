@@ -1,4 +1,8 @@
 using System.Text;
+using UglyToad.PdfPig.Content;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Fonts.Standard14Fonts;
+using UglyToad.PdfPig.Writer;
 using global::MarkItDown;
 using Litos.Tools.Attachments;
 
@@ -83,6 +87,41 @@ public class MarkItDownAttachmentConverterTests : IDisposable
         var converter = new MarkItDownAttachmentConverter(_client);
 
         await Assert.ThrowsAnyAsync<Exception>(() => converter.ConvertAsync(new FilePathSource(path), CancellationToken.None));
+    }
+
+    /// <summary>A page whose words are placed apart with no space characters, as LaTeX does, and one with nothing on it.</summary>
+    private static byte[] PdfWithoutSpaces(bool withText = true)
+    {
+        var builder = new PdfDocumentBuilder();
+        var font = builder.AddStandard14Font(Standard14Font.Helvetica);
+        builder.AddPage(PageSize.A4);
+        var page = builder.AddPage(PageSize.A4);
+        double x = 50;
+        foreach (var word in withText ? new[] { "the", "main", "inequality" } : [])
+            x = page.AddText(word, 12, new PdfPoint(x, 700), font).Max(l => l.EndBaseLine.X) + 4;
+        return builder.Build();
+    }
+
+    [Theory]
+    [InlineData(".pdf", null)]
+    [InlineData(null, "application/pdf")]
+    public async Task APdf_KeepsTheSpacesBetweenWords_AndSaysWhichPage(string? extension, string? mimeType)
+    {
+        const string expected = "[Page 2]\nthe main inequality";
+        var converter = new MarkItDownAttachmentConverter(_client);
+        var path = Path.Combine(_tempDir, "paper.PDF");
+        await File.WriteAllBytesAsync(path, PdfWithoutSpaces());
+
+        Assert.Equal(expected, (await converter.ConvertAsync(new FilePathSource(path), CancellationToken.None)).Markdown);
+        Assert.Equal(expected, (await converter.ConvertAsync(new StreamSource(new MemoryStream(PdfWithoutSpaces()), extension, mimeType), CancellationToken.None)).Markdown);
+    }
+
+    [Fact]
+    public async Task APdfWithNoText_StillGoesThroughMarkItDown()
+    {
+        var converter = new MarkItDownAttachmentConverter(_client);
+        var result = await converter.ConvertAsync(new StreamSource(new MemoryStream(PdfWithoutSpaces(withText: false)), ".pdf", "application/pdf"), CancellationToken.None);
+        Assert.DoesNotContain("[Page 1]", result.Markdown);
     }
 
     [Fact]

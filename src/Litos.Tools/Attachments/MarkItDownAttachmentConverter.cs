@@ -20,6 +20,23 @@ public sealed class MarkItDownAttachmentConverter(MarkItDownClient client) : IAt
             return new DocumentMarkdown(Path.GetFileName(textPath), text, []);
         }
 
+        if (source is FilePathSource { Path: var pdfPath } && Path.GetExtension(pdfPath).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            var bytes = await File.ReadAllBytesAsync(pdfPath, ct);
+            if (await Task.Run(() => PdfText.Read(bytes, ct), ct) is { Length: > 0 } text)
+                return new DocumentMarkdown(Path.GetFileName(pdfPath), text, []);
+        }
+        else if (source is StreamSource { Stream.CanSeek: true } pdf
+            && (pdf.MimeType == "application/pdf" || ".pdf".Equals(pdf.Extension, StringComparison.OrdinalIgnoreCase)))
+        {
+            var start = pdf.Stream.Position;
+            using var copy = new MemoryStream();
+            await pdf.Stream.CopyToAsync(copy, ct);
+            if (await Task.Run(() => PdfText.Read(copy.ToArray(), ct), ct) is { Length: > 0 } text)
+                return new DocumentMarkdown("attachment", text, []);
+            pdf.Stream.Position = start; // scanned pages: MarkItDown still gives its title and page count
+        }
+
         await using var result = source switch
         {
             FilePathSource f => await client.ConvertAsync(f.Path, ct),

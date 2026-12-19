@@ -62,13 +62,28 @@ public sealed class SharedFileIntakeTests : IDisposable
     }
 
     [Fact]
-    public async Task ALongDocument_GoesAsItsSummary()
+    public async Task ALongDocument_GoesAsNotesOnItsOpening_AndTheRestIsNeverSentToTheModel()
     {
-        _converter.Markdown = new string('a', SharedFileIntake.MaxWholeText + 1);
+        _converter.Markdown = new string('a', SharedFileIntake.MaxWholeText) + new string('b', SharedFileIntake.MaxWholeText * 3) + "the end";
         Says("Long.");
         var result = await ReceiveAsync("book.docx", [0]);
-        Assert.Equal("Long.", result.Summary);
+        Assert.EndsWith("Long.", result.Summary);
+        Assert.Contains("about 24% of it", result.Summary); // the live model must know to ask Litos for the rest
         Assert.Null(result.Text);
+        var sent = Assert.Single(_model.ReceivedMessageLists.Single().Single().Content.OfType<TextBlock>()).Text;
+        Assert.Contains("aaa", sent);
+        Assert.DoesNotContain("bbb", sent);
+        Assert.Contains("the end", File.ReadAllText(InWorkspace(result.Path + ".md"))); // Litos can search all of it
+    }
+
+    [Fact]
+    public async Task ALongDocument_WhenTheModelFails_GoesAsHowItStarts()
+    {
+        _converter.Markdown = "Chapter one. " + new string('a', SharedFileIntake.MaxWholeText);
+        _model.Enqueue(new ErrorOccurred(new HttpRequestException("503")));
+        var result = await ReceiveAsync("book.docx", [0]);
+        Assert.Contains("only on its opening", result.Summary);
+        Assert.Contains("It starts: Chapter one.", result.Summary);
     }
 
     [Fact]
@@ -114,6 +129,7 @@ public sealed class SharedFileIntakeTests : IDisposable
 
     [Theory]
     [InlineData("scan.pdf", "  \n ", "scanned pages")]
+    [InlineData("scan.pdf", "---\ntitle: \"Page Images\"\nsource: \"scan.pdf\"\nmimeType: \"application/pdf\"\n---\n\n## Page Images\n\n![Image (page 1): PDF page 1](scan_0001.png)", "scanned pages")]
     [InlineData("old.doc", null, "older Office format")]
     [InlineData("locked.pdf", null, "need a password")]
     public async Task WhatCannotBeRead_GivesAReasonTheUserCanActOn(string name, string? markdown, string reason)
