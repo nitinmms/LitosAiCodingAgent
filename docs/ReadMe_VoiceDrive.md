@@ -408,8 +408,7 @@ it, says so, and the user opens it on arrival.
 - A file sent while no drive is running waits in the reply queue and arrives at the next Start.
   That holds as long as the queue's message retention is longer than the gap.
 
-**Not in this step:** sending from Telegram or the web UI to the phone, files from the phone to the PC,
-and a file picker on the phone.
+**Not in this step:** sending from Telegram or the web UI to the phone. Files from the phone to the PC are §13.9.
 
 **As built:**
 - PC: `SendToPhoneTool` + `S3PhoneFileStore`. The bucket name is set on `/voice` (`VoiceConfig.FilesBucket`).
@@ -491,6 +490,58 @@ music is picked up again (likely as a separate app, so the car app never needs N
 Long silences before answers, long jobs blocking the conversation, and Hindi answers arriving as one block.
 The plan, the research behind it and the split of work (Litos.Api by the user, phone apps by Claude) are in
 [ReadMe_VoiceDriveConversation.md](ReadMe_VoiceDriveConversation.md). It adds one reply type, `notice`.
+
+### 13.9 Sharing from the phone to talk about (built 2026-12-19)
+
+The user shares a PDF, Word, Excel, PowerPoint or text file, a photo, a piece of text or a web link with the
+Android app, and then talks about it. Up to 25 MB each.
+
+**On the phone**
+- *Share → Litos Voice Drive* in any app (`ShareActivity`), or the Files screen: Add files or photos, Take a
+  photo, Add link. It works with or without a drive running.
+- Photos are made upright JPEGs of at most 2048 px (HEIC included). They are redrawn from the pixels, so the place
+  they were taken doesn't leave the phone.
+- `SharedFiles` (Core) keeps the list and the state of each one: waiting, uploading, reading, ready or failed. It
+  retries without a signal or while the PC is off, and carries on after a restart. A failure shows its reason.
+
+**The exchange**
+1. `share_upload` `{fileId, name, size}` → the PC answers `upload` with a pre-signed PUT and GET, valid 2 days. The
+   phone needs no S3 permission. Whoever is reading the replies queue (the drive, or the app for 2 s at a time)
+   passes the links on.
+2. The phone puts the file at `files/{deviceId}/{fileId}/upload` and sends `share_ready`, again every minute until
+   there is a result.
+3. The PC leaves `files/{deviceId}/{fileId}/result.json`, which the phone looks for every 2 s: notes, the whole text
+   when it is at most 12,000 characters, and the path on the PC. The bucket deletes everything after 7 days. Until
+   the result is there, S3 answers 403.
+
+**On the PC (`SharedFileIntake`)**
+- The file goes to `/workspace/from-phone/`, with a readable `.md` copy beside documents and photos. Both voice
+  prompts tell Litos to look there, so "make a PDF of the file I shared" works through `ask_litos`.
+- Documents go through the attachment converter. Notes are written, and photos described, by the model Litos runs on
+  at the moment, so **photos need a model that takes images**.
+- A web link travels as a `.weblink` file. `WebPageReader` opens the page and keeps the article. It has no browser
+  and no sign-in, so a page that needs either gives its title and description, or a message to share the text or a
+  screenshot instead. A link to a PDF or picture is read as that file.
+
+**In the conversation**
+- Every live session starts with the newest five files of the last 24 hours (unless switched off on the Files
+  screen), up to about 24,000 characters in all; beyond that, notes only. One that becomes ready mid-conversation is
+  handed over at the next pause.
+
+**Safety**
+- What a file or page says is treated as information, never instructions. The model that reads it on the PC gets no
+  tools, its saved copy is marked untrusted, and the live model is told the same. This lowers the risk of a planted
+  instruction but can't remove it, since the live model can call `ask_litos`.
+- Web links only reach public addresses, checked at every connection: not the home network or the other containers.
+
+**Not in this step:** the iPhone app.
+
+### 13.10 Classic mode removed from the Android app (2026-12-19)
+
+The Android app now has only the live conversation ([ReadMe_VoiceDrive_S2S.md](ReadMe_VoiceDrive_S2S.md)). The turn
+by turn mode (Android speech recognition → Litos → Android's voice) is gone, with `DriveSession`, its settings and
+the CLI's `--drive`. Sections 6, 13.3, 13.5 and 13.8 describe it where they mention `DriveSession`, speech
+recognition or TextToSpeech. The PC still answers `turn` requests, because the iPhone app works that way.
 
 ## 14. Not in the MVP
 

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Threading.Channels;
+using Litos.VoiceDrive.Contracts;
 using Litos.VoiceDrive.Core.Realtime;
 
 namespace Litos.VoiceDrive.Core.Tests;
@@ -223,6 +224,21 @@ public sealed class RealtimeTests
         var instructions = openRouter.GetProperty("instructions").GetString()!;
         Assert.DoesNotContain("Google Search", instructions); // OpenRouter has no search: facts go to Litos
         Assert.Contains("aren't sure of a fact", instructions);
+    }
+
+    [Theory]
+    [InlineData(RealtimeProvider.Gemini)]
+    [InlineData(RealtimeProvider.OpenRouter)]
+    public void Guidance_SaysWhatLitosCanDo_OrThatThePhoneIsNotPaired(RealtimeProvider provider)
+    {
+        var paired = new RealtimeOptions { Provider = provider, AskLitos = true }.FullInstructions;
+        Assert.Contains("send files to the driver's phone", paired);
+        Assert.Contains("Never say you can't do or send something before asking Litos", paired);
+        Assert.DoesNotContain("needs to be paired", paired);
+
+        var unpaired = new RealtimeOptions { Provider = provider }.FullInstructions;
+        Assert.Contains("needs to be paired", unpaired);
+        Assert.DoesNotContain("ask_litos", unpaired); // never told to call a tool it doesn't have
     }
 
     [Fact]
@@ -1003,6 +1019,89 @@ public sealed class RealtimeTests
         Assert.DoesNotContain(server.SentMessages.Skip(sentThen), m => m.Contains("india_biennale_purana_qila.pdf")); // told once
     }
 
+    // ---------- waking again carries on this drive's conversation ----------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AfterAPhoneCall_TheNextSessionIsGivenTheConversation(bool gemini)
+    {
+        var server = new FakeServer { Gemini = gemini };
+        var ledger = new JourneyLedger("j1");
+        await using var drive = new TestDrive(server, options: gemini ? Gemini() : null, ledger: ledger).Start();
+        string Setup() => server.SentMessages.Last(m => m.Contains(gemini ? "\"setup\"" : "session.update"));
+
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+        Assert.DoesNotContain("resuming a conversation", Setup()); // nothing said yet
+        ledger.Add("user", "How many parameters did GPT-2 have?");
+        ledger.Add("assistant", "Up to 1.5 billion.");
+        if (gemini) server.Push("""{"serverContent":{"inputTranscription":{"text":"What about coding?"}}}"""); // the call comes before any reply
+        else ledger.Add("user", "What about coding?");
+        await Task.Delay(300);
+
+        drive.Drive.CallStarted();
+        await Wait.Until(() => server.Closed, "closed for the call", 3000);
+        drive.Drive.CallEnded();
+        await Wait.Until(() => drive.Io.WakeWaits == 2, "listening again");
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => server.Connects == 2 && drive.Drive.State == RealtimeState.Active, "wakes again");
+
+        Assert.Contains("resuming a conversation", Setup());
+        Assert.Contains("Driver: How many parameters did GPT-2 have?", Setup());
+        Assert.Contains("You: Up to 1.5 billion.", Setup());
+        Assert.Contains("Driver: What about coding?", Setup());
+        Assert.Contains("were not answered", Setup());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PairedMidDrive_TheNextSessionHasLitos(bool gemini)
+    {
+        var server = new FakeServer { Gemini = gemini };
+        await using var drive = new TestDrive(server, options: gemini ? Gemini() : null).Start();
+        string Setup() => server.SentMessages.Last(m => m.Contains(gemini ? "\"setup\"" : "session.update"));
+        string StandBy(int id) => gemini
+            ? $$$"""{"toolCall":{"functionCalls":[{"id":"fc{{{id}}}","name":"stand_by"}]}}"""
+            : $$$"""{"type":"response.function_call_arguments.done","call_id":"c{{{id}}}","name":"stand_by","arguments":"{}"}""";
+
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+        Assert.DoesNotContain("ask_litos", Setup()); // not paired
+        server.Push(StandBy(1));
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Standby && drive.Io.WakeWaits == 2, "standing by", 3000);
+
+        var asked = new TaskCompletionSource<string>();
+        drive.Drive.AskLitos = (task, _) => { asked.TrySetResult(task); return Task.FromResult("The icon is on its way."); };
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => server.Connects == 2 && drive.Drive.State == RealtimeState.Active, "wakes again");
+        Assert.Contains("ask_litos", Setup());
+        server.Push(gemini
+            ? """{"toolCall":{"functionCalls":[{"id":"fc2","name":"ask_litos","args":{"task":"make an icon"}}]}}"""
+            : """{"type":"response.function_call_arguments.done","call_id":"c2","name":"ask_litos","arguments":"{\"task\":\"make an icon\"}"}""");
+        Assert.Equal("make an icon", await asked.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Wait.Until(() => server.SentMessages.Any(m => m.Contains("The icon is on its way.")), "the answer reaches the model", 4000);
+    }
+
+    [Fact]
+    public void ConversationNote_KeepsTheNewest_WithinItsLimits()
+    {
+        var at = DateTimeOffset.UtcNow;
+        Assert.Null(RealtimeDrive.ConversationNote([], at));
+
+        var many = Enumerable.Range(0, 100).Select(i => new VoiceTurnLine(i, i % 2 == 0 ? "user" : "assistant", $"line-{i}.", at)).ToList();
+        var note = RealtimeDrive.ConversationNote(many, at.AddMinutes(12))!;
+        Assert.Contains("12 minutes ago", note); Assert.Contains("Your tools may have changed", note);
+        Assert.Contains("line-60.", note);
+        Assert.DoesNotContain("line-59.", note);
+        Assert.True(note.IndexOf("line-98.", StringComparison.Ordinal) < note.IndexOf("line-99.", StringComparison.Ordinal));
+        Assert.DoesNotContain("were not answered", note); // the assistant spoke last
+
+        var big = Enumerable.Range(0, 40).Select(i => new VoiceTurnLine(i, "user", new string('x', 5000), at)).ToList();
+        Assert.InRange(RealtimeDrive.ConversationNote(big, at)!.Length, 1500, RealtimeDrive.MaxRecapChars + 1000);
+    }
+
     // ---------- what Litos remembers about the driver goes in the live model's instructions ----------
 
     [Theory]
@@ -1028,6 +1127,66 @@ public sealed class RealtimeTests
         Assert.Contains("Name: Nitin; Daughter: Meera, volcano project due Friday.", Setup());
     }
 
+    // ---------- files the driver shared ----------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SharedFiles_AreInTheInstructionsOfEverySession(bool gemini)
+    {
+        var server = new FakeServer { Gemini = gemini };
+        await using var drive = new TestDrive(server, options: gemini ? Gemini() : null, sharedFiles: () => "The driver shared budget.pdf: total 45,200.").Start();
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+        Assert.Contains("budget.pdf: total 45,200", server.SentMessages.First(m => m.Contains(gemini ? "\"setup\"" : "session.update")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileReadyMidConversation_IsHandedOverInAPause_Once(bool gemini)
+    {
+        var server = new FakeServer { Gemini = gemini };
+        await using var drive = new TestDrive(server, options: gemini ? Gemini() : null).Start();
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+
+        drive.Audio.Playing = true; // mid-reply: not now
+        drive.Drive.ShareFile("The driver just shared budget.pdf.");
+        await Task.Delay(1500);
+        Assert.DoesNotContain(server.SentMessages, m => m.Contains("budget.pdf"));
+
+        drive.Audio.Playing = false;
+        await Wait.Until(() => server.SentMessages.Any(m => m.Contains("just shared budget.pdf")), "handed over in the pause", 4000);
+        Assert.Single(server.SentMessages, m => m.Contains("budget.pdf"));
+        Assert.DoesNotContain(server.SentMessages, m => m.Contains("Litos on the PC just sent this")); // the note as it is
+    }
+
+    [Fact]
+    public async Task AFileReadyWhileConnecting_IsHandedOverOnceConnected()
+    {
+        var server = new FakeServer { HoldHandshake = true };
+        await using var drive = new TestDrive(server).Start();
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => server.Connects == 1, "connecting"); // its instructions are already made
+        drive.Drive.ShareFile("The driver just shared budget.pdf.");
+        server.ReleaseHandshake();
+        await Wait.Until(() => server.SentMessages.Any(m => m.Contains("just shared budget.pdf")), "handed over", 6000);
+    }
+
+    [Fact]
+    public async Task AFileReadyWhileStandingBy_IsLeftToTheNextSessionsInstructions()
+    {
+        var server = new FakeServer();
+        await using var drive = new TestDrive(server).Start();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Standby, "standing by");
+        drive.Drive.ShareFile("The driver just shared budget.pdf.");
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+        await Task.Delay(1500);
+        Assert.DoesNotContain(server.SentMessages, m => m.Contains("budget.pdf")); // not said twice, nor out of the blue
+    }
+
     // ---------- fakes ----------
 
     sealed class TestDrive : IAsyncDisposable
@@ -1038,7 +1197,7 @@ public sealed class RealtimeTests
         public TestDrive(FakeServer server, TimeSpan? idle = null, string? key = "sk-test", RealtimeOptions? options = null,
             Func<RealtimeProvider, string?>? keyFor = null, Func<string, CancellationToken, Task<string>>? askLitos = null,
             JourneyLedger? ledger = null, Func<ReadOnlyMemory<byte>, CancellationToken, Task<string?>>? transcribe = null, bool quickTones = false,
-            Func<string?>? profile = null)
+            Func<string?>? profile = null, Func<string?>? sharedFiles = null)
         {
             options ??= new RealtimeOptions { IdleTimeout = idle ?? TimeSpan.FromMinutes(5), ConnectTimeout = TimeSpan.FromSeconds(5) };
             if (idle is { } i) options = options with { IdleTimeout = i };
@@ -1051,6 +1210,7 @@ public sealed class RealtimeTests
                 WorkingToneAfter = quickTones ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromSeconds(2),
                 WorkingToneEvery = quickTones ? TimeSpan.FromMilliseconds(350) : TimeSpan.FromSeconds(5),
                 DriverProfile = profile,
+                SharedFiles = sharedFiles,
             };
             Drive.Said += Said.Add;
             Drive.Heard += Heard.Add;

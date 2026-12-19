@@ -273,6 +273,34 @@ public sealed class LitosLinkTests
         await running.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task UploadLinks_ArePassedOn_WhileSomethingElseIsAsked()
+    {
+        var queue = new FakeQueue();
+        var link = new LitosLink(queue, "phone-1", new JourneyLedger("journey-1234"), _ => { });
+        var uploads = new ConcurrentQueue<VoiceUpload>();
+        link.UploadArrived += uploads.Enqueue;
+        var answer = link.AskAsync("anything", CancellationToken.None);
+        var request = await queue.NextRequestAsync();
+
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Upload, "share-turn", 0, null, Upload: new VoiceUpload("f1", "put", "get", DateTimeOffset.UtcNow)));
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Ack, request.TurnId, 0, null));
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Say, request.TurnId, 1, "Done."));
+        queue.Reply(new VoiceReply(VoiceProtocol.Version, VoiceReplyTypes.Done, request.TurnId, 2, null));
+
+        Assert.Equal("Done.", await answer);
+        Assert.Equal("f1", Assert.Single(uploads).FileId);
+    }
+
+    [Fact]
+    public async Task Ping_DuringADrive_GivesTheRoundTrip_OrNullWithoutAnAnswer()
+    {
+        var link = new LitosLink(new FakeQueue { AutoAck = true }, "phone-1", new JourneyLedger("journey-1234"), _ => { });
+        Assert.NotNull(await link.PingAsync(CancellationToken.None));
+        var silent = new LitosLink(new FakeQueue(), "phone-1", new JourneyLedger("journey-1234"), _ => { }) { AckTimeout = TimeSpan.FromMilliseconds(200) };
+        Assert.Null(await silent.PingAsync(CancellationToken.None));
+    }
+
     sealed class FakeQueue : IPhoneQueue
     {
         readonly Channel<VoiceRequest> _requests = Channel.CreateUnbounded<VoiceRequest>();

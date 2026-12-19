@@ -14,9 +14,8 @@
     <!-- Knowing a call is ringing, so the drive lets go of the car's hands-free link and the car can ring. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <!-- Android 11+ hides other apps' services unless declared: the speech recogniser and the TTS engine. -->
+    <!-- Android 11+ hides other apps unless declared: the camera app, for "Take photo" on the Files screen. -->
     <queries>
-        <intent><action android:name="android.speech.RecognitionService" /></intent>
-        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+        <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
     </queries>
 </manifest>

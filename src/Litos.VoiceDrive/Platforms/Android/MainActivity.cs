@@ -13,7 +13,7 @@ namespace Litos.VoiceDrive;
     ConfigurationChanges = ConfigChanges.ScreenSize | ConfigChanges.Orientation | ConfigChanges.UiMode | ConfigChanges.ScreenLayout | ConfigChanges.SmallestScreenSize | ConfigChanges.Density)]
 public class MainActivity : MauiAppCompatActivity
 {
-    /// <summary>The "Litos sent you a file" notification: open the app on its Files screen.</summary>
+    /// <summary>The "Litos sent you a file" notification, or something shared (<see cref="ShareActivity"/>): open the app on its Files screen.</summary>
     public const string OpenFilesAction = "com.litos.voicedrive.OPEN_FILES";
 
     protected override void OnCreate(Bundle? savedInstanceState)

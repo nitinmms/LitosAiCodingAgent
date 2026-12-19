@@ -257,6 +257,13 @@ public sealed class AgentWorker : BackgroundService
         await Task.Delay(Timeout.Infinite, stoppingToken).ContinueWith(_ => { }, TaskScheduler.Default);
     }
 
+    /// <summary>The provider and model turns run on now, for a one-off call outside any turn (e.g. reading a shared file).</summary>
+    public async Task<(IChatProvider Provider, string Model)> CurrentModelAsync(CancellationToken ct)
+    {
+        await EnsureModelResolvedAsync(ct);
+        lock (_settingsLock) return (_providerFactory.Resolve(_providerName), _model);
+    }
+
     /// <summary>
     /// Resolves the initial default model on first use, if the config didn't already pin one —
     /// idempotent and safe to call from multiple concurrently-starting turns (only the first

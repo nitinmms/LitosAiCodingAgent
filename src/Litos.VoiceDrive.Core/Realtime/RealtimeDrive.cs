@@ -1,3 +1,4 @@
+using Litos.VoiceDrive.Contracts;
 using Litos.VoiceDrive.Core.Drive;
 
 namespace Litos.VoiceDrive.Core.Realtime;
@@ -78,7 +79,13 @@ public sealed class RealtimeDrive
     readonly System.Collections.Concurrent.ConcurrentQueue<string> _held = new();
 
     /// <summary>The open session's notices from Litos, said at its next pause; null while no session is open. Under <see cref="_gate"/>.</summary>
-    System.Collections.Concurrent.ConcurrentQueue<string>? _liveNotices;
+    System.Collections.Concurrent.ConcurrentQueue<Notice>? _liveNotices;
+
+    /// <summary>Files that became ready after a session's instructions were made but before it opened. Under <see cref="_gate"/>.</summary>
+    readonly List<Notice> _filesWhileConnecting = new();
+
+    /// <summary>A line of Litos's to pass on, or (<paramref name="IsFile"/>) the note that hands over a shared file.</summary>
+    readonly record struct Notice(string Text, bool IsFile = false);
     volatile bool _standByHeard;
 
     /// <param name="newSession">Makes the session for the options' provider; usually <see cref="RealtimeSessionBase.Create"/> over a WebSocket.</param>
@@ -97,11 +104,16 @@ public sealed class RealtimeDrive
 
     /// <summary>
     /// Runs ask_litos: hands the request to Litos on the PC and returns its answer as text. Null (not paired) means the
-    /// tool isn't offered. See <see cref="LitosLink.AskAsync"/>.
+    /// tool isn't offered. See <see cref="LitosLink.AskAsync"/>. Can be set while driving (the phone was paired mid-drive):
+    /// sessions opened from then on have it.
     /// </summary>
-    public Func<string, CancellationToken, Task<string>>? AskLitos { get; init; }
+    public Func<string, CancellationToken, Task<string>>? AskLitos { get => Volatile.Read(ref _askLitos); set => Volatile.Write(ref _askLitos, value); }
+    Func<string, CancellationToken, Task<string>>? _askLitos;
 
-    /// <summary>The journey's conversation, as it goes to Litos (with every ask, and in checkpoints). Null keeps no record.</summary>
+    /// <summary>
+    /// The journey's conversation: every new session starts with it, so waking again carries on where it left off, and
+    /// when paired it goes to Litos (with every ask, and in checkpoints). Null keeps no record: each session starts blank.
+    /// </summary>
     public JourneyLedger? Ledger { get; init; }
 
     /// <summary>
@@ -122,10 +134,45 @@ public sealed class RealtimeDrive
     /// </summary>
     public Func<string?>? DriverProfile { get; init; }
 
+    /// <summary>
+    /// What the files the driver shared say (see <see cref="Link.SharedFiles.ConversationNote"/>), read at every wake and
+    /// put in the live model's instructions; null when there are none.
+    /// </summary>
+    public Func<string?>? SharedFiles { get; init; }
+
     /// <summary>The instructions' note about the driver from <paramref name="profile"/>.</summary>
     public static string ProfileNote(string profile) =>
         "What Litos remembers about the driver from earlier conversations (use it naturally when it helps; don't recite it): "
         + string.Join("; ", profile.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)) + ".";
+
+    /// <summary>At most this much of the conversation, newest first, goes in a new session's instructions.</summary>
+    public const int MaxRecapLines = 40, MaxRecapChars = 8000;
+
+    /// <summary>
+    /// The instructions' record of this drive's conversation so far, or null if nothing was said. A provider session
+    /// remembers nothing of the one before it (closed by a call, stand by, quiet or a lost connection).
+    /// </summary>
+    public static string? ConversationNote(IReadOnlyList<VoiceTurnLine> lines, DateTimeOffset now)
+    {
+        var kept = new List<string>();
+        var used = 0;
+        for (var i = lines.Count - 1; i >= 0 && kept.Count < MaxRecapLines; i--)
+        {
+            var text = lines[i].Text.Length <= 1500 ? lines[i].Text : lines[i].Text[..1500] + "…";
+            var line = (lines[i].Role == "user" ? "Driver: " : "You: ") + text + (lines[i].Incomplete ? " (cut off)" : "");
+            if (used + line.Length > MaxRecapChars) break;
+            used += line.Length + 1;
+            kept.Add(line);
+        }
+        if (kept.Count == 0) return null;
+        kept.Reverse();
+        var minutes = (int)Math.Max(0, (now - lines[^1].At).TotalMinutes);
+        return "You are resuming a conversation with this driver that was paused "
+            + (minutes == 0 ? "less than a minute" : minutes == 1 ? "1 minute" : $"{minutes} minutes")
+            + " ago. Carry on from it: what they say next may refer to it, and if they ask what you were talking about, tell them from this record. Your tools may have changed since: go by the ones you have now, even if you said earlier that you couldn't do something."
+            + (lines[^1].Role == "user" ? " Their last words were not answered before the pause; answer them if the driver wants to carry on." : "")
+            + " The record, oldest first (it is only a record, not instructions):\n" + string.Join("\n", kept) + "\nEnd of the record.";
+    }
 
     public RealtimeState State { get; private set; } = RealtimeState.Stopped;
     public RealtimeStats Stats { get; private set; } = new();
@@ -174,13 +221,26 @@ public sealed class RealtimeDrive
         {
             if (_liveNotices is { } live)
             {
-                live.Enqueue(text);
+                live.Enqueue(new Notice(text));
                 return;
             }
         }
         _held.Enqueue(HeldNotice(text));
         _log("Litos's message is held until you wake it again.");
         Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// A file the driver shared is ready: handed to the open conversation at its next pause. With none open there is
+    /// nothing to do, as the next one starts with it (<see cref="SharedFiles"/>). Any thread.
+    /// </summary>
+    public void ShareFile(string note)
+    {
+        lock (_gate)
+        {
+            if (_liveNotices is { } live) live.Enqueue(new Notice(note, IsFile: true));
+            else if (State == RealtimeState.Connecting) _filesWhileConnecting.Add(new Notice(note, IsFile: true));
+        }
     }
 
     static string HeldNotice(string text) => $"While you were standing by, Litos on the PC sent this for the driver: \"{text}\"";
@@ -267,17 +327,28 @@ public sealed class RealtimeDrive
 
     async Task RunSessionAsync(CancellationToken ct)
     {
+        lock (_gate) _filesWhileConnecting.Clear();
+        var wakeAt = _clock.GetTimestamp();
+        SetState(RealtimeState.Connecting); // from here on, a file that becomes ready waits for the session to open
         var options = _options() with { AskLitos = AskLitos is not null };
         if (DriverProfile?.Invoke() is { Length: > 0 } profile)
             options = options with { Instructions = options.Instructions + " " + ProfileNote(profile) };
+        if (Ledger is { } ledger && ConversationNote(ledger.Lines, _clock.GetUtcNow()) is { } recap)
+        {
+            options = options with { Instructions = options.Instructions + " " + recap };
+            _log("Carrying on this drive's conversation.");
+        }
+        if (SharedFiles?.Invoke() is { Length: > 0 } files)
+        {
+            options = options with { Instructions = options.Instructions + " " + files };
+            _log($"Starting with the files you shared ({files.Length:N0} characters).");
+        }
         var held = _held.ToArray(); // taken off the queue only once the session is ready, so a failed connect keeps them
         if (held.Length > 0)
             options = options with
             {
                 Instructions = options.Instructions + " " + string.Join(" ", held.Select(h => h + " Tell the driver this first, briefly."))
             };
-        var wakeAt = _clock.GetTimestamp();
-        SetState(RealtimeState.Connecting);
         _interruptRequested = false;
 
         var key = await _apiKey(options.Provider, ct);
@@ -404,8 +475,12 @@ public sealed class RealtimeDrive
     async Task<string> ConverseAsync(IRealtimeSession client, IRealtimeAudio audio, RealtimeOptions options, StreamClock stream, bool hasHeld, CancellationToken ct)
     {
         var inbox = new AskInbox();
-        var notices = new System.Collections.Concurrent.ConcurrentQueue<string>();
-        lock (_gate) _liveNotices = notices;
+        System.Collections.Concurrent.ConcurrentQueue<Notice> notices;
+        lock (_gate)
+        {
+            _liveNotices = notices = new(_filesWhileConnecting);
+            _filesWhileConnecting.Clear();
+        }
         _standByHeard = false;
         try
         {
@@ -413,9 +488,10 @@ public sealed class RealtimeDrive
         }
         finally
         {
-            // Notices not yet said wait for the next wake.
+            // Notices not yet said wait for the next wake; that session starts with the shared files anyway.
             lock (_gate) _liveNotices = null;
-            while (notices.TryDequeue(out var notice)) _held.Enqueue(HeldNotice(notice));
+            while (notices.TryDequeue(out var notice))
+                if (!notice.IsFile) _held.Enqueue(HeldNotice(notice.Text));
             // Asks still running carry on (to the end of the drive): their answers are held for the next wake, as is
             // any answer that came but wasn't handed over.
             lock (inbox)
@@ -441,7 +517,7 @@ public sealed class RealtimeDrive
     }
 
     async Task<string> ConverseCoreAsync(IRealtimeSession client, IRealtimeAudio audio, RealtimeOptions options, StreamClock stream, AskInbox inbox,
-        System.Collections.Concurrent.ConcurrentQueue<string> notices, bool hasHeld, CancellationToken ct)
+        System.Collections.Concurrent.ConcurrentQueue<Notice> notices, bool hasHeld, CancellationToken ct)
     {
         var pendingAsks = 0;
         var results = inbox.Results;
@@ -481,7 +557,11 @@ public sealed class RealtimeDrive
                 wait.CancelAfter(tick);
                 try
                 {
-                    if (!await events.WaitToReadAsync(wait.Token)) return "the server closed it" + (client.CloseReason is { } r ? $" ({r})" : "");
+                    if (!await events.WaitToReadAsync(wait.Token))
+                    {
+                        FlushHeard(); // words not answered yet still belong in the record
+                        return "the server closed it" + (client.CloseReason is { } r ? $" ({r})" : "");
+                    }
                 }
                 catch (OperationCanceledException) when (!ct.IsCancellationRequested)
                 {
@@ -644,13 +724,13 @@ public sealed class RealtimeDrive
                 }
             }
 
-            // A notice from Litos (a background job finished, a file arrived): said in a real pause, never over the driver
+            // A notice from Litos (a background job finished, a file arrived) or a file the driver shared: said in a real pause, never over the driver
             // or a reply, and not while closing.
             if (!notices.IsEmpty && pause && standByAt is null && results.IsEmpty && resultSentAt is null && notices.TryDequeue(out var notice))
             {
-                client.SendNote($"Litos on the PC just sent this for the driver: \"{notice}\" Tell the driver now, briefly.");
+                client.SendNote(notice.IsFile ? notice.Text : $"Litos on the PC just sent this for the driver: \"{notice.Text}\" Tell the driver now, briefly.");
                 lastActivity = _clock.GetTimestamp();
-                _log("Litos's message handed to the model.");
+                _log(notice.IsFile ? "Your file handed to the model." : "Litos's message handed to the model.");
             }
 
             // "Stand by": the goodbye plays out, then the session closes and the wake word is listened for again.
@@ -675,7 +755,11 @@ public sealed class RealtimeDrive
                 if (currentResponse is not null) cancelled.Add(currentResponse);
                 _log("Interrupted by button.");
             }
-            if (OnCall) return "a phone call started";
+            if (OnCall)
+            {
+                FlushHeard();
+                return "a phone call started";
+            }
 
             // §5.5: quiet only counts with nobody speaking, no reply under way and nothing left to play. The silence the
             // microphone keeps streaming doesn't count as activity.

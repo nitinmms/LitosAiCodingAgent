@@ -43,6 +43,10 @@ public static class VoiceRequestFilter
             VoiceRequestTypes.Cancel or VoiceRequestTypes.Ping or VoiceRequestTypes.Recall => true,
             VoiceRequestTypes.Checkpoint => request.Checkpoint is { } cp && S2sHistoryIngest.IsValid(cp),
             VoiceRequestTypes.Profile => VoiceProtocol.LiveJourneyId(request.SessionId) is { Length: > 0 } journey && S2sHistoryIngest.IsValidJourneyId(journey),
+            VoiceRequestTypes.ShareUpload or VoiceRequestTypes.ShareReady => request.Share is { } share
+                && Guid.TryParseExact(share.FileId, "N", out _) // it becomes part of an S3 key
+                && !string.IsNullOrWhiteSpace(share.Name) && share.Name.Length <= 300
+                && share.Size is > 0 and <= VoiceShare.MaxSize,
             _ => false,
         };
         if (!wellFormed)

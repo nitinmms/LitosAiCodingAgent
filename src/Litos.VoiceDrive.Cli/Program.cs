@@ -4,11 +4,10 @@ using Amazon.SQS;
 using Amazon.SQS.Model;
 using Litos.VoiceDrive.Contracts;
 
-// Console stand-in for the Voice Drive phone app (docs/ReadMe_VoiceDrive.md §9).
+// Console checks for Voice Drive (docs/ReadMe_VoiceDrive.md §9): the queues and the PC by hand, or a live conversation.
 //
 //   litos-voice --profile litos-phone --requests <url> --replies <url> --device <id> [--say "question"] [--timeout 180]
 //   litos-voice --s2s [--wav a.wav …]   (speech-to-speech car check against OpenRouter's realtime Fish model; see S2sMode.cs)
-//   litos-voice --drive --profile … --requests … --replies … --device …   (the phone app's own conversation flow; see DriveMode.cs)
 //
 // The key comes only from the named profile, never the ambient AWS_* variables: a PC that already
 // has a broader AWS key in its environment must not be used to test the narrow phone key.
@@ -36,12 +35,6 @@ if (!new Amazon.Runtime.CredentialManagement.CredentialProfileStoreChain().TryGe
 {
     Console.Error.WriteLine($"AWS profile '{options.Profile}' not found.");
     return 2;
-}
-
-if (args.Contains("--drive"))
-{
-    var pairing = new Litos.VoiceDrive.Core.Link.PhonePairing(options.RequestsUrl, options.RepliesUrl, options.DeviceId, "", "", DateTimeOffset.Now);
-    return await DriveMode.RunAsync(options.Profile, pairing, credentials);
 }
 
 using var sqs = new AmazonSQSClient(credentials, RegionEndpoint.GetBySystemName(region));

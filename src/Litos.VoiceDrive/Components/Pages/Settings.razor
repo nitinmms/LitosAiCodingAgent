@@ -13,15 +13,8 @@
 </div>
 
 <section class="sec">
-    <h2>Voice mode</h2>
-    <div class="row">
-        <label class="lbl" for="mode">How Voice Drive talks<span class="sub">Live: a natural back-and-forth with a speech-to-speech model you choose below; you can talk over it, and say "stand by" to send it to sleep until the wake word. When paired, it hands tasks to Litos on your PC, which also remembers you across drives. Classic: each question goes to Litos on your PC and its answer is read out. Applies from the next Start.</span></label>
-        <select id="mode" value="@S.VoiceMode" @onchange="e => Update(s => s with { VoiceMode = e.Value!.ToString()! })">
-            <option value="@VoiceModes.Live">Live</option><option value="@VoiceModes.Classic">Classic</option>
-        </select>
-    </div>
-    @if (S.Live)
-    {
+    <h2>Conversation</h2>
+    <div class="row"><div class="lbl">How it talks<span class="sub">A live back-and-forth with the model you choose below. Talk over it any time; say "stand by" to send it to sleep until the wake word. When paired, it hands tasks to Litos on your PC, which also remembers you across drives.</span></div></div>
         <div class="row">
             <label class="lbl" for="provider">Live model from<span class="sub">Each needs its own key below. Applies from the next Start.</span></label>
             <select id="provider" value="@S.LiveProvider" @onchange="e => Update(s => s with { LiveProvider = e.Value!.ToString()! })">
@@ -94,7 +87,6 @@
                 <option value="auto">Normal</option><option value="low">Patient</option><option value="high">Quick</option>
             </select>
         </div>
-    }
 </section>
 
 <section class="sec">
@@ -104,12 +96,6 @@
         <label class="lbl" for="sens">Sensitivity: @_sensitivity of 10<span class="sub">Higher hears you over road noise, but wakes by mistake more often</span></label>
         <input id="sens" type="range" min="1" max="10" step="1" value="@_sensitivity" @onchange="e => Update(s => s with { WakeThreshold = Threshold(int.Parse(e.Value!.ToString()!)) })" />
     </div>
-    <div class="row">
-        <label class="lbl" for="follow">Follow-ups without the wake word<span class="sub">Keep listening briefly after an answer</span></label>
-        <select id="follow" value="@S.FollowUpSeconds" @onchange="e => Update(s => s with { FollowUpSeconds = int.Parse(e.Value!.ToString()!) })">
-            <option value="0">Off</option><option value="8">8 s</option><option value="15">15 s</option>
-        </select>
-    </div>
 </section>
 
 <section class="sec">
@@ -118,30 +104,6 @@
         <label class="lbl" for="incar">Only listen in the car<span class="sub">Listens for the wake word only while the phone is connected to the car's hands-free</span></label>
         <input id="incar" type="checkbox" checked="@S.OnlyInCar" @onchange="e => Update(s => s with { OnlyInCar = (bool)e.Value! })" />
     </div>
-    <div class="row">
-        <label class="lbl" for="lang">Language<span class="sub">For recognising you and for the voice</span></label>
-        <select id="lang" value="@S.Language" @onchange="e => Update(s => s with { Language = e.Value!.ToString()! })">
-            <option value="en-IN">English (India)</option><option value="en-GB">English (UK)</option><option value="en-US">English (US)</option>
-        </select>
-    </div>
-    <div class="row">
-        <label class="lbl" for="quickend">Answer sooner when you've finished<span class="sub">Sends your question after a short pause (0.8 s) when the sentence sounds finished; after words like "and" or "um" it waits as before. Turn off if it cuts you off.</span></label>
-        <input id="quickend" type="checkbox" checked="@S.QuickEndOfSpeech" @onchange="e => Update(s => s with { QuickEndOfSpeech = (bool)e.Value! })" />
-    </div>
-    <div class="row">
-        <label class="lbl" for="bargein">Interrupt by saying "Hey Jarvis"<span class="sub">While Litos is talking or working, the wake word cuts it off and it listens to you. Say "stop" or "never mind" to end there.</span></label>
-        <input id="bargein" type="checkbox" checked="@S.InterruptByVoice" @onchange="e => Update(s => s with { InterruptByVoice = (bool)e.Value! })" />
-    </div>
-    <div class="row"><div class="lbl">Speech recognition<span class="sub">Android's built-in recogniser, after the wake word only. Uses mobile data.</span></div><span class="val">Built-in</span></div>
-</section>
-
-<section class="sec">
-    <h2>Voice</h2>
-    <div class="row col">
-        <label class="lbl" for="rate">Speaking speed: @S.SpeechRate.ToString("0.0")×</label>
-        <input id="rate" type="range" min="0.7" max="1.5" step="0.1" value="@S.SpeechRate.ToString(System.Globalization.CultureInfo.InvariantCulture)" @onchange="e => Update(s => s with { SpeechRate = float.Parse(e.Value!.ToString()!, System.Globalization.CultureInfo.InvariantCulture) })" />
-    </div>
-    <div class="row"><button class="small" @onclick="PlaySample">Play a sample</button><span class="sub">On the phone's speaker</span></div>
 </section>
 
 <section class="sec">
@@ -150,7 +112,6 @@
     {
         <div class="row"><div class="lbl">@p.DeviceId<span class="sub">Paired @p.PairedAt.ToLocalTime().ToString("d MMM yyyy") · key @p.MaskedKeyId · @p.Region</span></div>
             <span class="val @(Host.PcOnline == true ? "ok" : Host.PcOnline == false ? "bad" : "")">@(Host.PcOnline switch { true => "Online", false => "Not answering", _ => "" })</span></div>
-        <div class="row"><div class="lbl">If the PC is slow<span class="sub">Says “still trying” after 10 s, gives up after 30 s</span></div></div>
         <div class="row col">
             <div class="rowbtns">
                 <button class="small" disabled="@_testing" @onclick="Test">@(_testing ? "Testing…" : "Test")</button>
@@ -168,7 +129,7 @@
 
 <section class="sec">
     <h2>Privacy</h2>
-    <div class="row"><div class="lbl">What leaves the phone<span class="sub">Nothing while waiting for the wake word: that runs on the phone. After it, your words go to Google for recognition, then to your PC over your AWS queues. Audio is never stored.</span></div></div>
+    <div class="row"><div class="lbl">What leaves the phone<span class="sub">Nothing while waiting for the wake word: that runs on the phone. After it, your voice goes to the live model's provider. When paired, what was said goes to your PC over your AWS queues. Files you share go to your PC through your S3 bucket (deleted there after 7 days), where the PC's model reads them; what it found then goes to the live model. Photos are sent without the place they were taken.</span></div></div>
 </section>
 
 <section class="sec">
@@ -358,13 +319,6 @@
     void Refresh() => InvokeAsync(StateHasChanged);
 
     void Update(Func<VoiceSettings, VoiceSettings> change) => Host.SaveSettings(change(S));
-
-    async Task PlaySample()
-    {
-        var locale = (await TextToSpeech.Default.GetLocalesAsync()).FirstOrDefault(l => $"{l.Language}-{l.Country}".Equals(S.Language, StringComparison.OrdinalIgnoreCase));
-        await TextToSpeech.Default.SpeakAsync("March came to two thousand six hundred. That's about ten percent up on February.",
-            new SpeechOptions { Locale = locale, Rate = S.SpeechRate });
-    }
 
     async Task Test()
     {

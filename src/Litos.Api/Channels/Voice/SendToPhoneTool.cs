@@ -20,7 +20,11 @@ public interface IPhoneFileStore
 /// <c>files/{deviceId}/{fileId}/{name}</c> with S3-managed encryption, and the phone gets a 7-day pre-signed GET.
 /// The bucket's own lifecycle rule deletes them after 7 days. Same explicit litos-voice-pc key as the queues.
 /// </summary>
-public sealed class S3PhoneFileStore(VoiceConfigStore store, Amazon.Runtime.AWSCredentials credentials) : IPhoneFileStore, IDisposable
+/// <remarks>
+/// Files the other way (§13.9) use the same bucket: the phone puts one at <c>files/{deviceId}/{fileId}/upload</c> and reads
+/// <c>files/{deviceId}/{fileId}/result.json</c>, both through links made here.
+/// </remarks>
+public sealed class S3PhoneFileStore(VoiceConfigStore store, Amazon.Runtime.AWSCredentials credentials) : IPhoneFileStore, ISharedFileStore, IDisposable
 {
     public static readonly TimeSpan LinkLifetime = TimeSpan.FromDays(7);
 
@@ -29,11 +33,7 @@ public sealed class S3PhoneFileStore(VoiceConfigStore store, Amazon.Runtime.AWSC
 
     public async Task<VoiceFile> UploadAsync(string path, string deviceId, CancellationToken ct)
     {
-        var config = store.Current;
-        var bucket = config.FilesBucket ?? throw new InvalidOperationException("No files bucket is set on the Voice page.");
-        var region = VoiceProtocol.RegionFromQueueUrl(config.ReplyQueueUrl)
-            ?? throw new InvalidOperationException("Voice queue URLs are not configured.");
-        var client = ClientFor(region);
+        var (client, bucket) = Open();
 
         var fileId = Guid.NewGuid().ToString("N");
         var name = Path.GetFileName(path);
@@ -49,15 +49,70 @@ public sealed class S3PhoneFileStore(VoiceConfigStore store, Amazon.Runtime.AWSC
         }, ct);
 
         var expiresAt = DateTimeOffset.UtcNow.Add(LinkLifetime).AddMinutes(-5);
-        var url = await client.GetPreSignedURLAsync(new GetPreSignedUrlRequest
+        var url = await LinkAsync(client, bucket, key, HttpVerb.GET, expiresAt.AddMinutes(5));
+        return new VoiceFile(fileId, name, new FileInfo(path).Length, contentType, url, expiresAt);
+    }
+
+    // ---------- shared from the phone ----------
+
+    /// <summary>Long enough for a phone that loses its signal for the day.</summary>
+    public static readonly TimeSpan ShareLinkLifetime = TimeSpan.FromDays(2);
+
+    public bool CanTakeFiles => store.Current.FilesBucket is not null;
+
+    public async Task<VoiceUpload> PrepareAsync(string deviceId, string fileId, CancellationToken ct)
+    {
+        var (client, bucket) = Open();
+        var expiresAt = DateTimeOffset.UtcNow.Add(ShareLinkLifetime);
+        return new VoiceUpload(fileId,
+            await LinkAsync(client, bucket, UploadKey(deviceId, fileId), HttpVerb.PUT, expiresAt),
+            await LinkAsync(client, bucket, ResultKey(deviceId, fileId), HttpVerb.GET, expiresAt),
+            expiresAt.AddMinutes(-5));
+    }
+
+    public async Task DownloadAsync(string deviceId, string fileId, string path, CancellationToken ct)
+    {
+        var (client, bucket) = Open();
+        using var response = await client.GetObjectAsync(bucket, UploadKey(deviceId, fileId), ct);
+        if (response.ContentLength > VoiceShare.MaxSize) // what was really uploaded, whatever the phone said
+            throw new SharedFileException("It's bigger than 25 MB.");
+        await using var target = File.Create(path);
+        await response.ResponseStream.CopyToAsync(target, ct);
+    }
+
+    public async Task SaveResultAsync(string deviceId, VoiceShareResult result, CancellationToken ct)
+    {
+        var (client, bucket) = Open();
+        await client.PutObjectAsync(new PutObjectRequest
+        {
+            BucketName = bucket,
+            Key = ResultKey(deviceId, result.FileId),
+            ContentBody = VoiceProtocol.Serialize(result),
+            ContentType = "application/json",
+            ServerSideEncryptionMethod = ServerSideEncryptionMethod.AES256,
+        }, ct);
+    }
+
+    private static string UploadKey(string deviceId, string fileId) => $"files/{deviceId}/{fileId}/upload";
+    private static string ResultKey(string deviceId, string fileId) => $"files/{deviceId}/{fileId}/result.json";
+
+    private static Task<string> LinkAsync(AmazonS3Client client, string bucket, string key, HttpVerb verb, DateTimeOffset expiresAt) =>
+        client.GetPreSignedURLAsync(new GetPreSignedUrlRequest
         {
             BucketName = bucket,
             Key = key,
-            Verb = HttpVerb.GET,
+            Verb = verb,
             Protocol = Protocol.HTTPS,
-            Expires = expiresAt.UtcDateTime.AddMinutes(5),
+            Expires = expiresAt.UtcDateTime,
         });
-        return new VoiceFile(fileId, name, new FileInfo(path).Length, contentType, url, expiresAt);
+
+    private (AmazonS3Client Client, string Bucket) Open()
+    {
+        var config = store.Current;
+        var bucket = config.FilesBucket ?? throw new InvalidOperationException("No files bucket is set on the Voice page.");
+        var region = VoiceProtocol.RegionFromQueueUrl(config.ReplyQueueUrl)
+            ?? throw new InvalidOperationException("Voice queue URLs are not configured.");
+        return (ClientFor(region), bucket);
     }
 
     private AmazonS3Client ClientFor(string region)
@@ -90,7 +145,7 @@ public sealed class SendToPhoneTool(IPhoneFileStore files, IVoiceQueue queue, IT
     public const string ToolName = "send_to_phone";
 
     /// <summary>Big enough for any report or spreadsheet; a mobile download in a car stays reasonable.</summary>
-    public const long MaxFileSizeBytes = 25 * 1024 * 1024;
+    public const long MaxFileSizeBytes = VoiceShare.MaxSize;
 
     public string Name => ToolName;
 

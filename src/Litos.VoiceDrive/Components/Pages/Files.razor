@@ -1,26 +1,67 @@
 @page "/files"
 @implements IDisposable
+@using Litos.VoiceDrive.Core.Link
 
 <div class="top">
     <div style="display:flex;align-items:center;gap:8px">
         <a class="icon" href="" aria-label="Back">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
         </a>
-        <h1>Files from Litos</h1>
+        <h1>Files</h1>
     </div>
 </div>
+
+<section class="sec">
+    <h2>To talk about</h2>
+    <div class="row col">
+        <div class="lbl">Share with Litos<span class="sub">PDF, Word, Excel, PowerPoint, text, photos (up to 25 MB) and web pages. The quickest way is Share in any app, then Litos Voice Drive. Once it's read, just ask about it.</span></div>
+        <div class="rowbtns">
+            <button class="small" disabled="@_adding" @onclick="PickAsync">@(_adding ? "Adding…" : "Add files or photos")</button>
+            <button class="small" disabled="@_adding" @onclick="PhotoAsync">Take a photo</button>
+        </div>
+        <div class="rowbtns">
+            <input type="url" inputmode="url" aria-label="Web link" placeholder="Paste a web link" @bind="_link" @bind:event="oninput" />
+            <button class="small" disabled="@(!_link.Trim().Contains('.'))" @onclick="LinkAsync">Add link</button>
+        </div>
+        @if (DriveHost.Instance.Loaded && DriveHost.Instance.Pairing is null)
+        {
+            <span class="sub">@SharedFiles.NotPaired</span>
+        }
+    </div>
+    @foreach (var file in _shared)
+    {
+        <div class="row col">
+            <div class="lbl">@Title(file)<span class="sub">@Describe(file)</span></div>
+            <div class="rowbtns">
+                @if (file.Status == SharedFileStatus.Ready && Recent(file))
+                {
+                    <label class="sub"><input type="checkbox" checked="@file.InConversation" @onchange="e => Shared.SetInConversation(file.FileId, (bool)e.Value!)" /> Use in conversation</label>
+                }
+                @if (file.Status == SharedFileStatus.Failed && file.LocalPath is not null)
+                {
+                    <button class="small" @onclick="() => Shared.Retry(file.FileId)">Try again</button>
+                }
+                <button class="small danger" @onclick="() => Shared.Delete(file.FileId)">@(file.Status is SharedFileStatus.Ready or SharedFileStatus.Failed ? "Remove" : "Cancel")</button>
+            </div>
+        </div>
+    }
+</section>
+@if (_problem is not null)
+{
+    <div class="warn">@_problem</div>
+}
 
 @if (_files.Count == 0)
 {
     <div class="hero">
-        <div class="t">No files yet</div>
+        <div class="t">Nothing from Litos yet</div>
         <div class="s">Ask Litos to send you a file while you drive, for example “make that a PDF and send it to my phone”. It lands here and in Download/Litos.</div>
     </div>
 }
 else
 {
     <section class="sec">
-        <h2>@_files.Count file@(_files.Count == 1 ? "" : "s")</h2>
+        <h2>From Litos</h2>
         @foreach (var file in _files)
         {
             <div class="row col">
@@ -48,15 +89,15 @@ else
             </div>
         }
     </section>
-    @if (_problem is not null)
-    {
-        <div class="warn">@_problem</div>
-    }
 }
 
 @code {
     static PhoneFiles Store => DriveHost.Instance.Files;
+    static SharedFiles Shared => DriveHost.Instance.Shared;
     List<ReceivedFile> _files = new();
+    IReadOnlyList<SharedFile> _shared = [];
+    bool _adding;
+    string _link = "";
     string? _confirmDelete;
     string? _problem;
 
@@ -69,8 +110,74 @@ else
     void Refresh() => InvokeAsync(() =>
     {
         _files = Store.Files.ToList();
+        _shared = DriveHost.Instance.Loaded ? Shared.Files : [];
         StateHasChanged();
     });
+
+    async Task LinkAsync()
+    {
+        var link = _link.Trim();
+        _link = "";
+        await Shared.AddTextAsync(link.Contains("://") ? link : "https://" + link);
+    }
+
+    static string Title(SharedFile file) => file.IsLink && file.Name.EndsWith(".weblink") ? file.Name[..^".weblink".Length] : file.Name;
+
+    /// <summary>A file's size; for a web page, just that it is one.</summary>
+    static string What(SharedFile file) => file.IsLink ? "Web page" : Size(file.Size);
+
+    static bool Recent(SharedFile file) => DateTimeOffset.UtcNow - file.AddedAt < SharedFiles.TalkedAboutFor;
+
+    static string Describe(SharedFile file) => file.Status switch
+    {
+        SharedFileStatus.Ready when !Recent(file) => $"{What(file)} · {When(file)} · share it again to talk about it, or ask Litos",
+        SharedFileStatus.Ready => $"{What(file)} · {When(file)} · " + (file.InConversation ? "ready: ask about it" : "not used in the conversation"),
+        SharedFileStatus.Failed => file.Problem ?? "Couldn't be read.",
+        SharedFileStatus.Uploading => file.Problem ?? "Sending to your PC…",
+        SharedFileStatus.Reading => file.Problem ?? "Litos is reading it…",
+        _ => file.Problem ?? "Asking your PC…",
+    };
+
+    static string When(SharedFile file) => file.AddedAt.ToLocalTime().ToString("d MMM, HH:mm");
+
+    async Task PickAsync() => await AddAsync(async () => (await FilePicker.Default.PickMultipleAsync(new PickOptions { PickerTitle = "Files to talk about" })).OfType<FileResult>());
+
+    async Task PhotoAsync() => await AddAsync(async () =>
+    {
+        if (!MediaPicker.Default.IsCaptureSupported) throw new InvalidOperationException("This phone has no camera app.");
+        return await MediaPicker.Default.CapturePhotoAsync() is { } photo ? [photo] : [];
+    });
+
+    async Task AddAsync(Func<Task<IEnumerable<FileResult>>> choose)
+    {
+        _problem = null;
+        _adding = true;
+        try
+        {
+            foreach (var chosen in await choose())
+            {
+                try
+                {
+                    await using (var stream = await chosen.OpenReadAsync())
+                        await Task.Run(() => ShareIntake.AddAsync(chosen.FileName, chosen.ContentType, stream));
+                }
+                finally
+                {
+                    // The picker leaves its own copy in the app's cache.
+                    if (chosen.FullPath is { } copy && copy.StartsWith(FileSystem.CacheDirectory, StringComparison.Ordinal)) File.Delete(copy);
+                }
+            }
+        }
+        catch (PermissionException)
+        {
+            _problem = "Allow the camera in the app's settings to take a photo here.";
+        }
+        catch (Exception ex)
+        {
+            _problem = "That couldn't be added: " + ex.Message;
+        }
+        _adding = false;
+    }
 
     static string Describe(ReceivedFile file)
     {

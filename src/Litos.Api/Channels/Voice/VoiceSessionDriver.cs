@@ -37,7 +37,8 @@ public sealed class VoiceSessionDriver(
     VoiceJobs? jobs = null,
     string? sessionsRoot = null,
     VoiceConfigStore? voiceConfig = null,
-    TimeSpan? memoryPassAfter = null)
+    TimeSpan? memoryPassAfter = null,
+    SharedFileIntake? sharedFiles = null)
 {
     public const string ChannelName = "voice";
     public static SessionOwner Owner { get; } = new(ChannelName);
@@ -100,6 +101,18 @@ public sealed class VoiceSessionDriver(
             case VoiceRequestTypes.Profile:
                 await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Ack, request.TurnId, 0, null), ct);
                 _housekeeping = Task.Run(() => ProfileAsync(request), CancellationToken.None); // a turn: off the receive loop
+                return;
+
+            case VoiceRequestTypes.ShareUpload:
+                var upload = sharedFiles is null
+                    ? new VoiceUpload(request.Share!.FileId, null, null, default, SharedFileIntake.NoBucket)
+                    : await sharedFiles.PrepareAsync(request.DeviceId, request.Share!, ct);
+                if (upload is not null)
+                    await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Upload, request.TurnId, 0, null) with { Upload = upload }, ct);
+                return;
+
+            case VoiceRequestTypes.ShareReady:
+                sharedFiles?.Start(request.DeviceId, request.Share!); // reading it takes a while: off the receive loop
                 return;
         }
     }

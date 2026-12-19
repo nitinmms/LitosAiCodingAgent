@@ -20,7 +20,8 @@ public sealed record VoiceRequest(
     DateTimeOffset SentAt,
     bool? Background = null,
     int? Limit = null,
-    VoiceCheckpoint? Checkpoint = null)
+    VoiceCheckpoint? Checkpoint = null,
+    VoiceShare? Share = null)
 {
     /// <summary>
     /// Live mode's ask_litos: a task for Litos. Answered like a turn (ack, say…, done). With
@@ -47,6 +48,15 @@ public sealed record VoiceRequest(
     public static VoiceRequest Profile(string deviceId, string sessionId, string turnId, DateTimeOffset sentAt) =>
         new(VoiceProtocol.Version, VoiceRequestTypes.Profile, deviceId, sessionId, turnId, null, sentAt);
 
+    /// <summary>
+    /// A file the user shares from the phone (docs/ReadMe_VoiceDrive.md §13.9). <see cref="VoiceRequestTypes.ShareUpload"/>
+    /// asks for a place to put it, answered with an <see cref="VoiceReplyTypes.Upload"/>;
+    /// <see cref="VoiceRequestTypes.ShareReady"/> says it is there, and what Litos makes of it is fetched from the
+    /// upload's ResultUrl. Both are resent with a fresh <paramref name="turnId"/> until that works.
+    /// </summary>
+    public static VoiceRequest ForShare(string type, string deviceId, string turnId, VoiceShare share, DateTimeOffset sentAt) =>
+        new(VoiceProtocol.Version, type, deviceId, "share-" + share.FileId, turnId, null, sentAt, Share: share);
+
     public static VoiceRequest Turn(string deviceId, string sessionId, string turnId, string text, DateTimeOffset sentAt) =>
         new(VoiceProtocol.Version, VoiceRequestTypes.Turn, deviceId, sessionId, turnId, text, sentAt);
 
@@ -69,6 +79,8 @@ public static class VoiceRequestTypes
     public const string Recall = "recall";
     public const string Checkpoint = "checkpoint";
     public const string Profile = "profile";
+    public const string ShareUpload = "share_upload";
+    public const string ShareReady = "share_ready";
 }
 
 /// <summary>
@@ -91,12 +103,35 @@ public sealed record VoiceTurnLine(int Seq, string Role, string Text, DateTimeOf
 /// <summary>What live mode has cost this journey so far: the Fish estimate from connected time, and transcription as billed.</summary>
 public sealed record VoiceCost(double ConnectedSeconds, decimal FishUsd, decimal TranscriptionUsd);
 
+/// <summary>A file the user shares from the phone. <paramref name="FileId"/> is the phone's own GUID ("N" format), so a resend is the same file.</summary>
+public sealed record VoiceShare(string FileId, string Name, long Size)
+{
+    /// <summary>The most a file may be, either way.</summary>
+    public const long MaxSize = 25 * 1024 * 1024;
+
+    /// <summary>The name ending of a shared web link: the file's content is the link, and the PC opens the page it is to.</summary>
+    public const string LinkExtension = ".weblink";
+}
+
+/// <summary>
+/// Where the phone puts a shared file and later finds what Litos made of it: pre-signed links, so the phone needs no S3
+/// permission of its own. <paramref name="Problem"/> instead says why the PC can't take files.
+/// </summary>
+public sealed record VoiceUpload(string FileId, string? PutUrl, string? ResultUrl, DateTimeOffset ExpiresAt, string? Problem = null);
+
+/// <summary>
+/// What Litos made of a shared file, stored as JSON at <see cref="VoiceUpload.ResultUrl"/>. <paramref name="Text"/> is the
+/// whole content when it is short enough to talk from; <paramref name="Path"/> is where it is in Litos's workspace.
+/// <paramref name="Problem"/> is fit to show and speak, and means it couldn't be read.
+/// </summary>
+public sealed record VoiceShareResult(int V, string FileId, string Name, string? Path, string? Summary, string? Text, string? Problem = null);
+
 /// <summary>
 /// PC → phone, on the replies queue. <see cref="Seq"/> orders the replies of one turn. <see cref="File"/> is
 /// set only on a <see cref="VoiceReplyTypes.File"/> reply, which belongs to no turn: its TurnId is
 /// <c>file-{fileId}</c> and the phone handles it whenever it arrives (docs/ReadMe_VoiceDrive.md §13.5).
 /// </summary>
-public sealed record VoiceReply(int V, string Type, string TurnId, int Seq, string? Text, VoiceFile? File = null)
+public sealed record VoiceReply(int V, string Type, string TurnId, int Seq, string? Text, VoiceFile? File = null, VoiceUpload? Upload = null)
 {
     public string DeduplicationId => $"{TurnId}:{Seq}";
 
@@ -139,6 +174,9 @@ public static class VoiceReplyTypes
     /// (docs/ReadMe_VoiceDriveConversation.md §6). Its TurnId is <c>notice-{id}</c>; <see cref="VoiceReply.Text"/> is ready to speak.
     /// </summary>
     public const string Notice = "notice";
+
+    /// <summary>The answer to a <see cref="VoiceRequestTypes.ShareUpload"/>; <see cref="VoiceReply.Upload"/> names the file it is for.</summary>
+    public const string Upload = "upload";
 }
 
 /// <summary>
@@ -166,7 +204,7 @@ public static class VoiceProtocol
 
     public static string LiveSessionId(string journeyId) => LiveSessionPrefix + journeyId;
 
-    /// <summary>The journey id of a live-mode session id, or null for a classic drive's.</summary>
+    /// <summary>The journey id of a live-mode session id, or null for any other session.</summary>
     public static string? LiveJourneyId(string sessionId) =>
         sessionId.StartsWith(LiveSessionPrefix, StringComparison.Ordinal) ? sessionId[LiveSessionPrefix.Length..] : null;
 

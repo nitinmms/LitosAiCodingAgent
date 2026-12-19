@@ -76,8 +76,8 @@ static class S2sMode
         }
 
         using var queue = LitosQueue(args);
-        var ledger = queue is null ? null : new JourneyLedger(Guid.NewGuid().ToString("N"));
-        var litos = queue is null ? null : new LitosLink(queue, Value(args, "--device")!, ledger!, m => Print("(log) " + m));
+        var ledger = new JourneyLedger(Guid.NewGuid().ToString("N"));
+        var litos = queue is null ? null : new LitosLink(queue, Value(args, "--device")!, ledger, m => Print("(log) " + m));
         using var transcribeHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         var openRouterKey = Environment.GetEnvironmentVariable("OPENROUTER_API_KEY");
         var transcriber = queue is null || string.IsNullOrWhiteSpace(openRouterKey) ? null
@@ -184,8 +184,6 @@ static class S2sMode
         public void Wake() => _wakes.Writer.TryWrite(true);
 
         public async Task WaitForWakeWordAsync(CancellationToken ct) => await _wakes.Reader.ReadAsync(ct);
-        public Task<string?> ListenAsync(ListenFrom from, TimeSpan startTimeout, CancellationToken ct) => throw new NotSupportedException();
-        public Task SpeakAsync(string text, CancellationToken ct) => throw new NotSupportedException();
         public Task UseCarAudioAsync(CancellationToken ct) => Task.CompletedTask;
         public void ReleaseCarAudio() { }
         public void PlayTone(DriveTone tone) => print($"(tone {tone})");

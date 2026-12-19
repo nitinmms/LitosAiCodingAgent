@@ -8,7 +8,7 @@ namespace Litos.VoiceDrive;
 
 /// <summary>
 /// Microphone and speaker at the same time for a live speech-to-speech session (docs/ReadMe_VoiceDrive_S2S.md §5.3).
-/// Both are on the voice-call path, like the classic drive's barge-in listener and TextToSpeech: in the car that is
+/// Both are on the voice-call path: in the car that is
 /// the hands-free link, and the VoiceCommunication input has Android's echo cancellation, so the model mostly doesn't
 /// hear itself. The microphone stays live while it talks, so the driver can interrupt.
 /// </summary>

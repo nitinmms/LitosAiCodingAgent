@@ -60,97 +60,24 @@ sealed class FakePhoneQueue : IPhoneQueue
     }
 }
 
-/// <summary>Scripted ears and mouth. Everything said and done is recorded in <see cref="Script"/>, in order.</summary>
+/// <summary>The wake word on demand; what the drive did with the car's audio and tones is in <see cref="Script"/>, in order.</summary>
 sealed class FakeVoiceIo : IVoiceIo
 {
     readonly Channel<bool> _wakeWords = Channel.CreateUnbounded<bool>();
-    readonly Channel<bool> _bargeIns = Channel.CreateUnbounded<bool>();
-    readonly ConcurrentQueue<string?> _utterances = new();
     readonly ConcurrentQueue<string> _script = new();
     volatile bool _carOn;
 
-    /// <summary>How long each spoken line takes.</summary>
-    public TimeSpan SpeakTime { get; set; } = TimeSpan.FromMilliseconds(5);
-
     public IReadOnlyList<string> Script => _script.ToArray();
-    public IEnumerable<string> Spoken => Script.Where(s => s.StartsWith("say: ")).Select(s => s[5..]);
     public bool CarOn => _carOn;
     public int WakeWaits;
 
     public void SayWakeWord() => _wakeWords.Writer.TryWrite(true);
 
-    /// <summary>The wake word while a turn is running (barge-in).</summary>
-    public void SayWakeWordWhileLitosTalks() => _bargeIns.Writer.TryWrite(true);
-
-    public async Task WaitForBargeInAsync(CancellationToken ct)
-    {
-        await _bargeIns.Reader.ReadAsync(ct);
-        _script.Enqueue("barge-in");
-    }
-
-    /// <summary>In <see cref="WillHear"/>: that listen finds speech recognition can't start.</summary>
-    public const string Broken = "<speech recognition broken>";
-
-    /// <summary>What the next ListenAsync calls hear, in order; null = silence. With none queued, it hears silence.</summary>
-    public void WillHear(params string?[] utterances)
-    {
-        foreach (var u in utterances) _utterances.Enqueue(u);
-    }
-
-    /// <summary>The next WaitForWakeWordAsync throws this, as a microphone that won't open would.</summary>
-    public Exception? WakeFailure { get; set; }
-
     public async Task WaitForWakeWordAsync(CancellationToken ct)
     {
         Interlocked.Increment(ref WakeWaits);
-        if (WakeFailure is { } failure)
-        {
-            WakeFailure = null;
-            throw failure;
-        }
         await _wakeWords.Reader.ReadAsync(ct);
         _script.Enqueue("wake");
-    }
-
-    IReadOnlyList<string> _hints = [];
-    readonly ConcurrentQueue<IReadOnlyList<string>> _hintsPerListen = new();
-
-    /// <summary>The hints in force at each listen, in order.</summary>
-    public IReadOnlyList<IReadOnlyList<string>> HintsPerListen => _hintsPerListen.ToArray();
-
-    public void UseSpeechHints(IReadOnlyList<string> hints) => _hints = hints;
-
-    public async Task<string?> ListenAsync(ListenFrom from, TimeSpan startTimeout, CancellationToken ct)
-    {
-        _hintsPerListen.Enqueue(_hints);
-        if (_utterances.TryDequeue(out var heard))
-        {
-            if (heard == Broken)
-            {
-                _script.Enqueue($"listen {from}: (broken)");
-                throw new SpeechUnavailableException("test");
-            }
-            _script.Enqueue($"listen {from}: {heard ?? "(silence)"}");
-            if (heard is null) await Task.Delay(startTimeout, ct);
-            return heard;
-        }
-        _script.Enqueue($"listen {from}: (silence)");
-        await Task.Delay(startTimeout, ct);
-        return null;
-    }
-
-    public async Task SpeakAsync(string text, CancellationToken ct)
-    {
-        _script.Enqueue("say: " + text);
-        try
-        {
-            await Task.Delay(SpeakTime, ct);
-        }
-        catch (OperationCanceledException)
-        {
-            _script.Enqueue("speech cut off");
-            throw;
-        }
     }
 
     public Task UseCarAudioAsync(CancellationToken ct)

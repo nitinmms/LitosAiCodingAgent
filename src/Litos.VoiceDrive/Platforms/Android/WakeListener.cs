@@ -5,12 +5,10 @@ namespace Litos.VoiceDrive;
 
 /// <summary>
 /// Reads the phone microphone with AudioRecord and runs openWakeWord on it, on its own thread. Unlike
-/// SpeechRecognizer it makes no sound, takes no audio focus (car music keeps playing) and needs no network.
-/// <see cref="Stop"/> joins the thread, so the microphone is free for SpeechRecognizer once it returns.
+/// Android's SpeechRecognizer it makes no sound, takes no audio focus (car music keeps playing) and needs no network.
+/// <see cref="Stop"/> joins the thread, so the microphone is free for the live session once it returns.
 /// </summary>
-/// <param name="source">The microphone input. VoiceRecognition while waiting; VoiceCommunication for barge-in during a
-/// turn, which in a hands-free call is the car's mic with Android's echo cancellation applied (§5.4).</param>
-sealed class WakeListener(WakeWordDetector detector, float threshold, Action<string> log, AudioSource source = AudioSource.VoiceRecognition)
+sealed class WakeListener(WakeWordDetector detector, float threshold, Action<string> log)
 {
     const float NearMiss = 0.25f;
     Thread? _thread;
@@ -36,7 +34,7 @@ sealed class WakeListener(WakeWordDetector detector, float threshold, Action<str
         try
         {
             var minBuffer = AudioRecord.GetMinBufferSize(WakeWordDetector.SampleRate, ChannelIn.Mono, Encoding.Pcm16bit);
-            record = new AudioRecord(source, WakeWordDetector.SampleRate, ChannelIn.Mono, Encoding.Pcm16bit,
+            record = new AudioRecord(AudioSource.VoiceRecognition, WakeWordDetector.SampleRate, ChannelIn.Mono, Encoding.Pcm16bit,
                 Math.Max(minBuffer, WakeWordDetector.ChunkSamples * 2 * 4));
             if (record.State != State.Initialized) throw new InvalidOperationException("The microphone could not be opened.");
 

@@ -177,8 +177,18 @@ if (voiceAwsCredentials is not null)
     builder.Services.AddSingleton<IChannelBridge>(sp => sp.GetRequiredService<SqsBridge>());
     // Files for the phone (docs/ReadMe_VoiceDrive.md §13.5). Like SendFileTool it sits in the shared
     // registry and refuses outside its channel; voice.json gates it on a voice turn.
-    builder.Services.AddSingleton<IPhoneFileStore>(sp => new S3PhoneFileStore(sp.GetRequiredService<VoiceConfigStore>(), voiceAwsCredentials));
+    builder.Services.AddSingleton(sp => new S3PhoneFileStore(sp.GetRequiredService<VoiceConfigStore>(), voiceAwsCredentials));
+    builder.Services.AddSingleton<IPhoneFileStore>(sp => sp.GetRequiredService<S3PhoneFileStore>());
     builder.Services.AddSingleton<ITool, SendToPhoneTool>();
+    // Files shared from the phone (§13.9): VoiceSessionDriver hands them to this.
+    builder.Services.AddSingleton<ISharedFileStore>(sp => sp.GetRequiredService<S3PhoneFileStore>());
+    builder.Services.AddSingleton(sp => new SharedFileIntake(
+        sp.GetRequiredService<ISharedFileStore>(),
+        sp.GetRequiredService<Litos.Tools.Attachments.IAttachmentConverter>(),
+        sp.GetRequiredService<AgentWorker>().CurrentModelAsync,
+        SendToPhoneTool.WorkspaceRoot(),
+        sp.GetRequiredService<ILogger<SharedFileIntake>>(),
+        new WebPageReader(sp.GetRequiredService<Litos.Tools.Attachments.IAttachmentConverter>())));
 
     // Background jobs (docs/ReadMe_VoiceDriveConversation.md §4.3). AgentWorker is resolved lazily:
     // its tool registry holds these tools, which hold VoiceJobs.

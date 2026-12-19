@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Litos.VoiceDrive.Core.Drive;
 using Litos.VoiceDrive.Core.Link;
 using Litos.VoiceDrive.Core.Realtime;
 
@@ -11,29 +10,8 @@ public sealed record VoiceSettings
     /// <summary>openWakeWord score needed to wake (0–1). Lower hears you over road noise but wakes by mistake more often.</summary>
     public float WakeThreshold { get; init; } = 0.5f;
 
-    /// <summary>Seconds after an answer during which a follow-up needs no wake word; 0 = off.</summary>
-    public int FollowUpSeconds { get; init; } = 8;
-
-    /// <summary>TextToSpeech rate, 1 = normal.</summary>
-    public float SpeechRate { get; init; } = 1.0f;
-
-    /// <summary>BCP 47 tag for both speech recognition and the voice.</summary>
-    public string Language { get; init; } = "en-IN";
-
     /// <summary>Only listen for the wake word while a Bluetooth hands-free device (the car) is connected.</summary>
     public bool OnlyInCar { get; init; } = true;
-
-    /// <summary>End the question after a shorter pause when the sentence sounds finished (0.8 s instead of the recogniser's own wait).</summary>
-    public bool QuickEndOfSpeech { get; init; } = true;
-
-    /// <summary>Say "Hey Jarvis" while Litos is talking to cut it off (barge-in).</summary>
-    public bool InterruptByVoice { get; init; } = true;
-
-    /// <summary>
-    /// "classic": the wake word, then your question goes to Litos on your PC and its answer is spoken (the default).
-    /// "live": a live speech-to-speech conversation (docs/ReadMe_VoiceDrive_S2S.md) with the model chosen below.
-    /// </summary>
-    public string VoiceMode { get; init; } = VoiceModes.Live;
 
     /// <summary>Live mode: where the live model runs, <see cref="LiveProviders.OpenRouter"/> or <see cref="LiveProviders.Gemini"/>; each has its own key.</summary>
     public string LiveProvider { get; init; } = LiveProviders.OpenRouter;
@@ -60,13 +38,9 @@ public sealed record VoiceSettings
     /// <summary>Live mode: turn-taking, "auto", "low" (waits longer before answering) or "high".</summary>
     public string LiveEagerness { get; init; } = "auto";
 
-    public bool Live => VoiceMode == VoiceModes.Live;
-
     public RealtimeProvider Provider => LiveProvider == LiveProviders.Gemini ? RealtimeProvider.Gemini : RealtimeProvider.OpenRouter;
 
     public string LiveModel => Provider == RealtimeProvider.Gemini ? LiveGeminiModel : LiveOpenRouterModel;
-
-    public DriveSettings ToDriveSettings() => new() { FollowUpWindow = TimeSpan.FromSeconds(FollowUpSeconds) };
 
     public RealtimeOptions ToRealtimeOptions() => new()
     {
@@ -87,12 +61,6 @@ public sealed record VoiceSettings
     }
 
     public void Save() => Preferences.Default.Set(Key, JsonSerializer.Serialize(this));
-}
-
-public static class VoiceModes
-{
-    public const string Classic = "classic";
-    public const string Live = "live";
 }
 
 public static class LiveTranscribers

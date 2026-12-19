@@ -6,7 +6,7 @@
 <div class="top">
     <h1>Litos Voice Drive</h1>
     <div style="display:flex;gap:4px">
-    <a class="icon" href="files" aria-label="Files from Litos">
+    <a class="icon" href="files" aria-label="Files">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
     </a>
     <a class="icon" href="settings" aria-label="Settings">
@@ -18,14 +18,6 @@
 @if (!Host.Loaded)
 {
     <div class="hero"><div class="s">Loading…</div></div>
-}
-else if (Host.Pairing is null && !Host.Settings.Live)
-{
-    <div class="hero">
-        <div class="t">Pair with your PC</div>
-        <div class="s">Voice Drive sends what you say to Litos on your PC and speaks its answers in the car. Pair once with the code on the PC's Voice page.</div>
-    </div>
-    <button class="btn primary" @onclick='() => Nav.NavigateTo("pair")'>Pair with your PC</button>
 }
 else
 {
@@ -63,7 +55,7 @@ else
         }
     </div>
 
-    @if (Host.Settings.Live && Host.LiveStats is { } live)
+    @if (Host.LiveStats is { } live)
     {
         <div class="card">
             <div class="h">Live mode</div>
@@ -102,7 +94,7 @@ else
         else
         {
             <button class="btn" @onclick="() => Host.StopDrive()">Stop</button>
-            <button class="btn primary" disabled="@(Host.State is DriveState.Listening or DriveState.Stopped)" @onclick="() => Host.Press()">@ActionLabel</button>
+            <button class="btn primary" disabled="@(Host.State == RealtimeState.Stopped)" @onclick="() => Host.Press()">@ActionLabel</button>
         }
     </div>
     <div class="foot">@(Host.Driving ? "Lock the screen any time; Voice Drive keeps listening. Steering-wheel Next/Previous = " + ActionLabel + "." : "Start once before you drive. After that, no need to touch the phone.")</div>
@@ -118,45 +110,30 @@ else
     {
         true => Host.PcLatency is { } l ? $"Online · {l.TotalSeconds:0.0} s" : "Online",
         false => "Not answering",
-        _ => Host.Driving ? "Checking…" : "Not checked",
+        _ => Host.Pairing is null ? "Not paired" : "Paired",
     };
 
-    string Title => !Host.Driving ? "Ready" : Host.LiveState is { } live ? live switch
+    string Title => !Host.Driving ? "Ready" : Host.State switch
     {
         RealtimeState.Standby when Host.Settings.OnlyInCar && !Host.CarConnected => "Waiting for the car",
         RealtimeState.Standby => $"Say “{DriveHost.WakeWordSpoken}”",
         RealtimeState.Connecting => "Connecting…",
         RealtimeState.Active => "Live: just talk",
         _ => "Starting…",
-    } : Host.State switch
-    {
-        DriveState.Waiting when Host.Settings.OnlyInCar && !Host.CarConnected => "Waiting for the car",
-        DriveState.Waiting => $"Say “{DriveHost.WakeWordSpoken}”",
-        DriveState.Listening => "Listening…",
-        DriveState.Sending => "Sending to your PC…",
-        DriveState.Working => "Your PC is on it",
-        DriveState.Speaking => "Speaking",
-        _ => "Starting…",
     };
 
     string Subtitle => !Host.Driving
         ? $"Tap Start, then say “{DriveHost.WakeWordSpoken}” and your question."
-        : Host.LiveState is { } live ? live switch
+        : Host.State switch
         {
+            RealtimeState.Standby when Host.Settings.OnlyInCar && !Host.CarConnected => "It starts listening when the phone connects to the car (you can change this in Settings).",
             RealtimeState.Standby => "Nothing is connected (or billed) until you say it.",
             RealtimeState.Connecting => "Go ahead and talk: what you say now is sent once it's connected.",
             RealtimeState.Active => $"Talk over it any time to interrupt. It disconnects after {Host.Settings.LiveIdleSeconds} s of quiet.",
             _ => "",
-        }
-        : Host.State switch
-        {
-            DriveState.Waiting when Host.Settings.OnlyInCar && !Host.CarConnected => "It starts listening when the phone connects to the car (you can change this in Settings).",
-            DriveState.Waiting => "…then your question, in one go if you like. Car music keeps playing.",
-            DriveState.Working or DriveState.Speaking => "Press Interrupt or a steering-wheel button to stop it and ask something else.",
-            _ => "",
         };
 
-    string ActionLabel => Host.LiveState is { } live ? (live == RealtimeState.Active ? "Interrupt" : "Talk now") : Host.State is DriveState.Sending or DriveState.Working or DriveState.Speaking ? "Interrupt" : "Talk now";
+    string ActionLabel => Host.State == RealtimeState.Active ? "Interrupt" : "Talk now";
 
     protected override void OnInitialized()
     {

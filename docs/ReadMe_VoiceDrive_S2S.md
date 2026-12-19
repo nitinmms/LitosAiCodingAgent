@@ -18,7 +18,7 @@ The user's actual repository, app platform, SQS message schema, Litos history im
 - The companion can delegate both quick and long-running tasks to Litos without blocking its audio pipeline.
 - At the beginning of a new journey/session, relevant last conversations are obtained from Litos history and supplied to Fish Audio. The companion can also look up earlier conversations during a live session.
 - Background checkpoints and session rollover preserve context after disconnections or long calls.
-- Existing STT/TTS mode remains available as a fallback behind a feature flag.
+- ~~Existing STT/TTS mode remains available as a fallback behind a feature flag.~~ Removed from the Android app on 2026-12-19 (ReadMe_VoiceDrive.md §13.10).
 - OpenRouter is the only realtime provider in this revision. No Fish Audio key or Fish token service is needed. Store a user-entered, dedicated OpenRouter key in native OS secure storage; never embed it in source/build/config/logs. No long-lived AWS keys in the client; no public inbound connection to the PC.
 - Standby activates only local wake detection; no upstream audio or open realtime socket. After 60 seconds of eligible inactivity, checkpoint and close the socket; wake again with context preserved. A background Litos job must not keep Fish connected or wake it automatically.
 

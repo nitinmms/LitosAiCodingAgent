@@ -49,6 +49,9 @@ public sealed class LitosLink(IPhoneQueue queue, string deviceId, JourneyLedger 
     /// <summary>A line Litos wants the driver to hear, not part of any request (a background job finished); raised on the reading thread.</summary>
     public event Action<string>? NoticeArrived;
 
+    /// <summary>The PC's links for a file the driver is sharing; raised on the reading thread.</summary>
+    public event Action<VoiceUpload>? UploadArrived;
+
     /// <summary>
     /// How long one read waits while nothing else is using the queue. Short, because an ask that comes meanwhile waits for
     /// it to end (an SQS long poll can't be cut short without losing what it would have returned).
@@ -87,10 +90,10 @@ public sealed class LitosLink(IPhoneQueue queue, string deviceId, JourneyLedger 
         }
     }
 
-    /// <summary>Takes the files and notices out of a batch and passes them on; the rest are returned.</summary>
+    /// <summary>Takes the files, notices and upload links out of a batch and passes them on; the rest are returned.</summary>
     IReadOnlyList<VoiceReply> TakeUnsolicited(IReadOnlyList<VoiceReply> replies)
     {
-        if (!replies.Any(r => r.Type is VoiceReplyTypes.File or VoiceReplyTypes.Notice)) return replies;
+        if (!replies.Any(r => r.Type is VoiceReplyTypes.File or VoiceReplyTypes.Notice or VoiceReplyTypes.Upload)) return replies;
         var rest = new List<VoiceReply>(replies.Count);
         foreach (var reply in replies)
         {
@@ -111,6 +114,9 @@ public sealed class LitosLink(IPhoneQueue queue, string deviceId, JourneyLedger 
                             log($"Notice from Litos: {reply.Text}");
                             NoticeArrived?.Invoke(reply.Text.Trim());
                         }
+                        break;
+                    case VoiceReplyTypes.Upload:
+                        if (reply.Upload is { } upload) UploadArrived?.Invoke(upload);
                         break;
                     default:
                         rest.Add(reply);
@@ -217,6 +223,29 @@ public sealed class LitosLink(IPhoneQueue queue, string deviceId, JourneyLedger 
         }
         return rest;
     }
+
+    /// <summary>The Settings screen's Test during a drive (which owns the replies queue): the round trip, or null if the PC didn't answer.</summary>
+    public async Task<TimeSpan?> PingAsync(CancellationToken ct)
+    {
+        await _one.WaitAsync(ct);
+        try
+        {
+            var turnId = Guid.NewGuid().ToString("N");
+            var started = _clock.GetTimestamp();
+            await queue.SendAsync(VoiceRequest.Ping(deviceId, SessionId, turnId, _clock.GetUtcNow()), ct);
+            while (_clock.GetElapsedTime(started) < AckTimeout)
+            {
+                var replies = await ReceiveAsync(AckTimeout - _clock.GetElapsedTime(started), ct);
+                if (replies.Any(r => r.TurnId == turnId && r.Type == VoiceReplyTypes.Ack)) return _clock.GetElapsedTime(started);
+            }
+            return null;
+        }
+        finally
+        {
+            _one.Release();
+        }
+    }
+
     public string SessionId { get; } = VoiceProtocol.LiveSessionId(ledger.JourneyId);
 
     /// <summary>Litos's answer as plain text for the model; failures come back as a short explanation, never thrown (except cancellation).</summary>

@@ -98,27 +98,45 @@ public static class RealtimeTools
         + "goodbye such as \"Okay, call me when you need me\", then call stand_by.";
 
     const string AskLitosDescription =
-        "Hand a request to Litos, the user's AI agent on their PC. Use it for tasks on the PC, the user's files, email, "
-        + "calendar or earlier conversations, and to check facts you couldn't confirm. Returns Litos's answer as text.";
+        "Hand a request to the Litos agent on the user's PC, which can act: create documents, PDFs, spreadsheets and images, "
+        + "send files to the driver's phone, do tasks on the PC, work with the user's files, email and calendar, recall "
+        + "earlier conversations, and check facts you couldn't confirm. Returns its answer as text.";
 
-    const string TaskDescription = "The full request in plain words, with any names, dates or details the driver gave.";
+    const string TaskDescription = "The full request in plain words, with any names, dates or details the driver gave, and whether the result should be sent to their phone.";
+
+    const string AskLitosGuidance =
+        "You are the voice; the Litos agent on the user's PC does the work, and ask_litos is how you reach it. Through it you "
+        + "can create documents, PDFs, spreadsheets and images, send files to the driver's phone, do tasks on their PC, work "
+        + "with their files, email and calendar, and recall earlier conversations. When the driver asks for any of these, "
+        + "call ask_litos at once; they don't have to mention a tool. Never say you can't do or send something before asking "
+        + "Litos: if it can't be done, its answer will say so. \"Litos\", \"the Litos agent\" and \"the Litos tool\" all mean "
+        + "ask_litos. If you say you'll ask Litos, call ask_litos in that same turn, and call it again when the driver changes "
+        + "or adds to the request. Say something is done or sent only when Litos's answer says so.";
+
+    const string NotConnectedGuidance =
+        "You aren't connected to the Litos agent on the user's PC right now, so you can't create or send files, do tasks or "
+        + "recall earlier drives. If the driver asks for that, say the phone needs to be paired with their PC in the app's settings.";
 
     public static string Guidance(RealtimeOptions options)
     {
         var search = options.HasGoogleSearch;
-        if (!search && !options.AskLitos) return "If you don't know something current or aren't sure of a fact, say so instead of guessing. " + StandByGuidance;
+        if (!search && !options.AskLitos) return "If you don't know something current or aren't sure of a fact, say so instead of guessing. " + NotConnectedGuidance + " " + StandByGuidance;
         var lines = new List<string>();
         if (search) lines.Add("For facts, dates, names, numbers and anything current, check with Google Search before answering.");
         if (options.AskLitos)
         {
-            lines.Add("Litos on the user's PC can do tasks, read their files and email, and remembers earlier conversations: call ask_litos for those.");
+            lines.Add(AskLitosGuidance);
             lines.Add(search
                 ? "If Google Search doesn't give a clear answer, call ask_litos instead of guessing."
                 : "If you aren't sure of a fact, a date or anything current, call ask_litos instead of guessing.");
             lines.Add("When you call ask_litos, say once, in a few words, that you're checking; Litos can take up to a minute. Meanwhile carry on the conversation normally and don't keep saying you're waiting.");
             lines.Add("When Litos's answer arrives, tell the driver at the next natural moment, briefly and in their language, even if the conversation has moved on.");
         }
-        else lines.Add("If search doesn't give a clear answer, say you aren't sure instead of guessing.");
+        else
+        {
+            lines.Add("If search doesn't give a clear answer, say you aren't sure instead of guessing.");
+            lines.Add(NotConnectedGuidance);
+        }
         lines.Add(StandByGuidance);
         return string.Join(" ", lines);
     }

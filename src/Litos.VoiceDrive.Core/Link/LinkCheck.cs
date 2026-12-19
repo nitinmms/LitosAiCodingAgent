@@ -5,7 +5,7 @@ namespace Litos.VoiceDrive.Core.Link;
 
 /// <summary>
 /// The Settings screen's "Test" button when no drive is running: one ping, waiting for its ack.
-/// (During a drive, <see cref="Drive.DriveSession.PingAsync"/> is used instead, as the drive owns the replies queue.)
+/// (During a drive, <see cref="Realtime.LitosLink.PingAsync"/> is used instead, as the drive owns the replies queue.)
 /// </summary>
 public static class LinkCheck
 {
