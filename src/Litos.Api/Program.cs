@@ -204,6 +204,12 @@ if (voiceAwsCredentials is not null)
 builder.Services.AddSingleton<ITool>(sp => new Litos.Api.History.ConversationHistoryTool(
     sp.GetRequiredService<Litos.Agent.Session.ITranscriptStore>()));
 
+// Notes and to-do lists (docs/ReadMe_VoiceDrive.md §13.11): markdown checklists in the workspace's voice-notes folder.
+// Kept by voice in the car, but usable from any channel; it only touches that folder, so no gate. VoiceSessionDriver
+// adds the open items to the drive-start profile.
+builder.Services.AddSingleton(new VoiceNotes(SendToPhoneTool.WorkspaceRoot()));
+builder.Services.AddSingleton<ITool, VoiceNotesTool>();
+
 // Registered after AddLitosAgent's own LitosSystemPromptProvider, so this decorator is the one
 // AgentLoopFactory resolves; it changes nothing outside a voice turn.
 builder.Services.AddSingleton<Litos.Agent.Session.ISystemPromptProvider>(sp => new VoiceSystemPromptProvider(

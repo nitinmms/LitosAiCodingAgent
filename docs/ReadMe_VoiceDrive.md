@@ -548,6 +548,52 @@ by turn mode (Android speech recognition → Litos → Android's voice) is gone,
 the CLI's `--drive`. Sections 6, 13.3, 13.5 and 13.8 describe it where they mention `DriveSession`, speech
 recognition or TextToSpeech. The PC still answers `turn` requests, because the iPhone app works that way.
 
+### 13.11 Notes and to-do lists (built 2026-12-23)
+
+The driver keeps notes and lists by voice: "note: call the CA", "add milk to my shopping list", "what's on my list?",
+"done with the CA call".
+
+**Decisions (user, 2026-12-23):**
+- One default list plus named lists, created when the driver first names one.
+- Add, read back, tick off and remove. No reminders or due dates: those belong with scheduling, which is parked.
+- Plain markdown checklists the user can open and edit on the PC.
+- Hindi is kept as spoken, in Devanagari, not translated.
+- Notes go through Litos on the PC, not a phone-side shortcut. The live model says "Noted" without waiting.
+- The open items reach the live model at the start of a drive, so it can mention them when relevant.
+- Bluetooth auto-start was discussed with this and left out.
+
+**Storage.** One file per list in the workspace's `voice-notes` folder: `notes.md` is the default list, and
+`shopping.md` is created on the first "add … to my shopping list". A new file starts with a `# Shopping` heading.
+Items are `- [ ] text` lines, and ticking one off makes it `- [x] text`. Any other line (headings, the user's own text)
+is kept as it is. A list name becomes a safe file name: lower case, letters of any script, digits and hyphens, with a
+trailing "list" dropped.
+
+**The `notes` tool** (`src/Litos.Api/Channels/Voice/VoiceNotes.cs`).
+- Actions: `add`, `list`, `done`, `remove` and `lists`.
+- `list` numbers the open items. `done` and `remove` take that number, or words from the item: an exact text match
+  first, else every open item containing all the words. Several matches change nothing and list them. A change
+  moves the numbers of the items after it, so the reply gives the open items renumbered ("done 1, then done 2" in one
+  turn would otherwise hit the wrong item).
+- Writes are serialised by a lock and go through a temp file that is moved over the list, so a crash never leaves
+  half a list.
+- It only touches its own folder, so it doesn't ask the approval gate and needs no `voice.json` row.
+- It is registered for every channel (Telegram and web too), beside `conversation_history`.
+- It is a quiet tool in `ToolLines`: no "One moment." before it.
+
+**Prompts.**
+- Both voice prompts (`VoiceSystemPromptProvider`) say notes, to-dos and lists go through the `notes` tool, saved as
+  the driver said them.
+- The live model's `ask_litos` guidance and description on the phone (`RealtimeProtocol.cs`) list "notes and to-do
+  lists" among what Litos can do. For a note, it passes the driver's own words and says "Noted" without waiting,
+  telling the driver only if Litos's answer says it failed. **This needs a new APK.**
+
+**Drive start.** `VoiceSessionDriver.ProfileAsync` adds one line to the profile it sends for a live journey: each
+list's open items, five per list, capped at 500 characters. The line is read from the files directly, so it costs no
+turn and is sent even when memory is off. The phone puts the profile in the live model's instructions.
+
+**Tests.** `VoiceNotesTests` (store and tool), `VoiceTextTests.ToolLines_QuietTools`, and three `LiveModeTests` for
+the profile line.
+
 ## 14. Not in the MVP
 
 A trained "Litos" wake word (the MVP uses "Hey Jarvis"), interrupting Litos by voice (barge-in), Android Auto, spoken approvals for MCP tools, photos or files

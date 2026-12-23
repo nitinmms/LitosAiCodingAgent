@@ -99,7 +99,7 @@ public static class RealtimeTools
 
     const string AskLitosDescription =
         "Hand a request to the Litos agent on the user's PC, which can act: create documents, PDFs, spreadsheets and images, "
-        + "send files to the driver's phone, do tasks on the PC, work with the user's files, email and calendar, recall "
+        + "send files to the driver's phone, do tasks on the PC, work with the user's files, email and calendar, keep notes and to-do lists, recall "
         + "earlier conversations, and check facts you couldn't confirm. Returns its answer as text.";
 
     const string TaskDescription = "The full request in plain words, with any names, dates or details the driver gave, and whether the result should be sent to their phone.";
@@ -107,11 +107,13 @@ public static class RealtimeTools
     const string AskLitosGuidance =
         "You are the voice; the Litos agent on the user's PC does the work, and ask_litos is how you reach it. Through it you "
         + "can create documents, PDFs, spreadsheets and images, send files to the driver's phone, do tasks on their PC, work "
-        + "with their files, email and calendar, and recall earlier conversations. When the driver asks for any of these, "
-        + "call ask_litos at once; they don't have to mention a tool. Never say you can't do or send something before asking "
+        + "with their files, email and calendar, keep their notes and to-do lists, and recall earlier conversations. When the "
+        + "driver asks for any of these, call ask_litos at once; they don't have to mention a tool. For a note or list item "
+        + "(\"note: call the CA\", \"add milk to my list\"), pass it on in the driver's own words and say \"Noted\" without "
+        + "waiting for the answer; if Litos's answer says it failed, tell the driver. Never say you can't do or send something before asking "
         + "Litos: if it can't be done, its answer will say so. \"Litos\", \"the Litos agent\" and \"the Litos tool\" all mean "
         + "ask_litos. If you say you'll ask Litos, call ask_litos in that same turn, and call it again when the driver changes "
-        + "or adds to the request. Say something is done or sent only when Litos's answer says so.";
+        + "or adds to the request. Apart from notes, say something is done or sent only when Litos's answer says so.";
 
     const string NotConnectedGuidance =
         "You aren't connected to the Litos agent on the user's PC right now, so you can't create or send files, do tasks or "

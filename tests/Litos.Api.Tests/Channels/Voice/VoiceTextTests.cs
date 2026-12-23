@@ -332,6 +332,12 @@ public class VoiceReplyComposerTests
     public void ToolLines_ForOtherTools(string tool, string line) => Assert.Equal(line, ToolLines.For(tool));
 
     [Theory]
+    [InlineData("notes", true)] // returns at once: "Noted" comes from the model, not "One moment."
+    [InlineData("start_background_job", true)]
+    [InlineData("shell", false)]
+    public void ToolLines_QuietTools(string tool, bool quiet) => Assert.Equal(quiet, ToolLines.IsQuiet(tool));
+
+    [Theory]
     [InlineData("make a PDF of that and send it to me", "the PDF")]
     [InlineData("put my fuel costs in an Excel sheet", "the spreadsheet")]
     [InlineData("can you make slides for Monday?", "the slides")]

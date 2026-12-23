@@ -38,7 +38,8 @@ public sealed class VoiceSessionDriver(
     string? sessionsRoot = null,
     VoiceConfigStore? voiceConfig = null,
     TimeSpan? memoryPassAfter = null,
-    SharedFileIntake? sharedFiles = null)
+    SharedFileIntake? sharedFiles = null,
+    VoiceNotes? notes = null)
 {
     public const string ChannelName = "voice";
     public static SessionOwner Owner { get; } = new(ChannelName);
@@ -117,7 +118,7 @@ public sealed class VoiceSessionDriver(
         }
     }
 
-    /// <summary>What Litos remembers about the driver, as one say (none when there's nothing), then done.</summary>
+    /// <summary>What Litos remembers about the driver, and the open notes and to-dos, as one say (none when there's nothing), then done.</summary>
     private async Task ProfileAsync(VoiceRequest request)
     {
         string? profile = null;
@@ -134,6 +135,24 @@ public sealed class VoiceSessionDriver(
         {
             logger.LogWarning(ex, "Voice profile for session {SessionId} failed", request.SessionId);
         }
+        // The open notes and to-dos (§13.11), read straight from their files: no turn, and sent even with memory off.
+        string? openNotes = null;
+        try
+        {
+            if (notes is not null && VoiceProtocol.LiveJourneyId(request.SessionId) is not null)
+                openNotes = await notes.OpenSummaryAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Voice notes summary for session {SessionId} failed", request.SessionId);
+        }
+        profile = (profile, openNotes) switch
+        {
+            (null, null) => null,
+            (null, _) => openNotes,
+            (_, null) => profile,
+            _ => profile + "\n" + openNotes,
+        };
         var seq = 1;
         if (profile is not null) await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Say, request.TurnId, seq++, profile), CancellationToken.None);
         await SendAsync(request.SessionId, Reply(VoiceReplyTypes.Done, request.TurnId, seq, null), CancellationToken.None);

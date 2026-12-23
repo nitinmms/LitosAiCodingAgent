@@ -181,8 +181,8 @@ public static class ToolLines
         _ => "One moment.",
     };
 
-    /// <summary>Tools that return at once (the background-job tools), so a "working on it" line would only delay the model's own reply.</summary>
-    public static bool IsQuiet(string toolName) => VoiceJobTools.Names.Contains(toolName);
+    /// <summary>Tools that return at once (the background-job tools, notes), so a "working on it" line would only delay the model's own reply.</summary>
+    public static bool IsQuiet(string toolName) => VoiceJobTools.Names.Contains(toolName) || toolName == VoiceNotesTool.ToolName;
 
     /// <summary>Tools that do the same kind of step share one line per turn: running commands and writing files are all "working on it".</summary>
     public static string Kind(string toolName) => toolName is "shell" or "write_file" or "edit_file" ? "work" : toolName;

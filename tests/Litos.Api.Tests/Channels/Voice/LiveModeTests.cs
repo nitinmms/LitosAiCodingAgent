@@ -317,10 +317,10 @@ public sealed class LiveModeTests : IDisposable
     // ---------- long-term memory: the driver's profile, and the memory pass ----------
 
     /// <summary>A driver whose memory pass runs soon after the conversation goes quiet; memory on unless <paramref name="config"/> says otherwise.</summary>
-    private (VoiceSessionDriver Driver, SqsBridge Bridge) MemoryDriver(VoiceConfigStore? config = null, int quietMs = 300)
+    private (VoiceSessionDriver Driver, SqsBridge Bridge) MemoryDriver(VoiceConfigStore? config = null, int quietMs = 300, VoiceNotes? notes = null)
     {
         var driver = new VoiceSessionDriver(_worker, _queue, NullLogger<VoiceSessionDriver>.Instance, () => Now, _store, jobs: null,
-            sessionsRoot: _sessions, voiceConfig: config, memoryPassAfter: TimeSpan.FromMilliseconds(quietMs));
+            sessionsRoot: _sessions, voiceConfig: config, memoryPassAfter: TimeSpan.FromMilliseconds(quietMs), notes: notes);
         return (driver, new SqsBridge(_queue, _config, driver, NullLogger<SqsBridge>.Instance, () => Now));
     }
 
@@ -366,6 +366,51 @@ public sealed class LiveModeTests : IDisposable
 
         Assert.Equal("ack,done", Types(_queue.RepliesFor("p1")));
         Assert.Empty(_provider.ReceivedMessageLists); // no turn at all
+    }
+
+    // ---------- open notes and to-dos in the profile (docs/ReadMe_VoiceDrive.md §13.11) ----------
+
+    [Fact]
+    public async Task Profile_AddsTheOpenNotes_AfterWhatLitosRemembers()
+    {
+        var notes = new VoiceNotes(Path.Combine(_dir, "workspace"));
+        await notes.AddAsync("notes", "call the CA");
+        await notes.AddAsync("shopping", "दूध");
+        var pc = MemoryDriver(notes: notes);
+        ScriptAnswer("Name: Nitin");
+        await SendAsync(pc, _queue, VoiceRequest.Profile(Device, Session, "p1", Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        var replies = _queue.RepliesFor("p1");
+        Assert.Equal("ack,say,done", Types(replies));
+        var lines = replies[1].Text!.Split('\n');
+        Assert.Equal("Name: Nitin", lines[0]);
+        Assert.Contains("notes list (1 open): call the CA", lines[1]);
+        Assert.Contains("shopping list (1 open): दूध", lines[1]);
+    }
+
+    [Fact]
+    public async Task Profile_WithMemoryOff_StillSendsTheOpenNotes_WithoutATurn()
+    {
+        var notes = new VoiceNotes(Path.Combine(_dir, "workspace"));
+        await notes.AddAsync("notes", "call the CA");
+        var pc = MemoryDriver(_config, notes: notes);
+        await SendAsync(pc, _queue, VoiceRequest.Profile(Device, Session, "p1", Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        var replies = _queue.RepliesFor("p1");
+        Assert.Equal("ack,say,done", Types(replies));
+        Assert.Contains("call the CA", replies[1].Text);
+        Assert.Empty(_provider.ReceivedMessageLists);
+    }
+
+    [Fact]
+    public async Task Profile_WithNothingOpen_IsUnchanged()
+    {
+        var pc = MemoryDriver(_config, notes: new VoiceNotes(Path.Combine(_dir, "workspace")));
+        await SendAsync(pc, _queue, VoiceRequest.Profile(Device, Session, "p1", Now));
+        await pc.Driver.WhenHousekeepingDoneAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal("ack,done", Types(_queue.RepliesFor("p1")));
     }
 
     [Fact]
