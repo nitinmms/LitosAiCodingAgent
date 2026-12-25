@@ -34,6 +34,13 @@ public sealed record McpServerDefinition(
     /// </summary>
     public bool InheritEnvironment { get; init; } = true;
 
+    /// <summary>
+    /// The longest wait, in seconds, between attempts to reach this server while it is down: the wait
+    /// starts at 15 seconds and doubles up to this. Unset, it is 300 (5 minutes). Lower it for a server
+    /// users wait on, so the tools come back soon after the server does; values under 15 count as 15.
+    /// </summary>
+    public int? RetryMaxSeconds { get; init; }
+
     /// <summary>Per-tool override for the full mcp__{server}__{tool} name, falling back to
     /// DefaultPermission, falling back to Deny — the same safe-by-default fallback
     /// TelegramConfig.PermissionFor uses.</summary>

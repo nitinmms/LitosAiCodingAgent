@@ -14,7 +14,7 @@ public enum McpConnectionStatus
 /// <summary>
 /// One configured server's connect/handshake/state lifecycle — a concrete class, not behind an
 /// interface, matching this codebase's existing style (ShellTool itself isn't tested against a
-/// fake process either). Crash and timeout both collapse to Unreachable (or, once
+/// fake process either). Crash and timeout both collapse to Unreachable (or, for a stdio server once
 /// MaxConsecutiveFailures is reached, the terminal Failed state) with the distinguishing detail
 /// preserved in Error, rather than a separate status per failure mode.
 /// </summary>
@@ -22,7 +22,12 @@ public sealed class McpServerConnection(
     McpServerDefinition definition, ILoggerFactory loggerFactory, int consecutiveFailures = 0, TimeSpan? callTimeout = null)
 {
     private static readonly TimeSpan MinBackoff = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan DefaultMaxBackoff = TimeSpan.FromMinutes(5);
+
+    /// <summary>The longest wait between attempts: the server's RetryMaxSeconds, else 5 minutes, never under MinBackoff.</summary>
+    private TimeSpan MaxBackoff => definition.RetryMaxSeconds is { } seconds
+        ? TimeSpan.FromSeconds(Math.Max(seconds, MinBackoff.TotalSeconds))
+        : DefaultMaxBackoff;
 
     /// <summary>
     /// Hard wall-clock cap on a single tool call, independent of the caller's CancellationToken —
@@ -40,11 +45,14 @@ public sealed class McpServerConnection(
     private readonly TimeSpan _callTimeout = callTimeout ?? TimeSpan.FromMinutes(5);
 
     /// <summary>
-    /// Once a server has failed this many consecutive attempts, it stops being retried
+    /// Once a stdio server has failed this many consecutive attempts, it stops being retried
     /// automatically (Status becomes Failed instead of Unreachable) rather than being polled
     /// forever — an admin must edit or toggle the server via /mcp to try again. At MinBackoff
-    /// doubling to MaxBackoff, 8 attempts spans ~22 minutes of real time before giving up, enough
-    /// to ride out a brief restart/deploy without retrying indefinitely.
+    /// doubling to MaxBackoff, 8 attempts spans ~22 minutes of real time before giving up: a local
+    /// process that crashes that often is broken, and respawning it forever only burns CPU.
+    /// An HTTP server is never given up on: it is someone else's service, down overnight or for a
+    /// deploy for longer than 22 minutes, and it must be picked up again by itself when it comes back,
+    /// so it keeps being retried every MaxBackoff (a cheap refused connection) for as long as it takes.
     /// </summary>
     private const int MaxConsecutiveFailures = 8;
 
@@ -182,7 +190,7 @@ public sealed class McpServerConnection(
     {
         _consecutiveFailures++;
 
-        if (_consecutiveFailures >= MaxConsecutiveFailures)
+        if (_consecutiveFailures >= MaxConsecutiveFailures && definition.Transport == McpTransportKind.Stdio)
         {
             Status = McpConnectionStatus.Failed;
             NextRetryAt = null;
@@ -261,7 +269,22 @@ public sealed class McpServerConnection(
                 _logger.LogDebug(disposeError, "Disposing the lost MCP client of '{Server}' failed.", definition.Name);
             }
 
-            await ConnectCoreAsync(_transportFactory!(), _handshakeTimeout, ct);
+            IClientTransport transport;
+            try
+            {
+                transport = _transportFactory!();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Building the transport can fail before any connect (a refused connection, a missing
+                // command): that is a failed connect too, so the background refresh retries it.
+                Error = ex.Message;
+                _logger.LogWarning(ex, "MCP server '{Server}' failed to reconnect.", definition.Name);
+                MarkUnreachable();
+                return false;
+            }
+
+            await ConnectCoreAsync(transport, _handshakeTimeout, ct);
             return Status == McpConnectionStatus.Connected && _client is not null;
         }
         finally

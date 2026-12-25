@@ -86,6 +86,81 @@ public class McpServerConnectionTests
     }
 
     [Fact]
+    public async Task ConnectAsync_HttpServerDownPastMaxConsecutiveFailures_KeepsRetryingAtMaxBackoff()
+    {
+        // An HTTP server (another team's service) can be down overnight; it must be picked up again by
+        // itself when it returns, so it never reaches the terminal Failed state that stdio servers do.
+        var server = new McpServerDefinition(
+            Name: "remote",
+            Transport: McpTransportKind.Http,
+            Command: null,
+            Args: null,
+            Env: null,
+            Url: "http://127.0.0.1:1/mcp", // nothing listens on port 1: the connect is refused at once
+            Enabled: true,
+            DefaultPermission: ToolPermission.Ask,
+            ToolOverrides: null);
+        var connection = new McpServerConnection(server, Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance, consecutiveFailures: 20);
+        var before = DateTimeOffset.UtcNow;
+
+        await connection.ConnectAsync(ShortTimeout, CancellationToken.None);
+
+        Assert.Equal(McpConnectionStatus.Unreachable, connection.Status);
+        Assert.Equal(21, connection.ConsecutiveFailures);
+        Assert.InRange(connection.NextRetryAt!.Value - before, TimeSpan.FromSeconds(295), TimeSpan.FromSeconds(305));
+    }
+
+    [Theory]
+    [InlineData(120, 120)] // a server users wait on (Ebyte's Ask AI) is tried every 2 minutes
+    [InlineData(5, 15)]    // never more often than the first wait
+    public async Task ConnectAsync_ServerWithRetryMaxSeconds_WaitsNoLongerThanThatBetweenAttempts(int configured, int expected)
+    {
+        var server = new McpServerDefinition(
+            Name: "remote",
+            Transport: McpTransportKind.Http,
+            Command: null,
+            Args: null,
+            Env: null,
+            Url: "http://127.0.0.1:1/mcp",
+            Enabled: true,
+            DefaultPermission: ToolPermission.Ask,
+            ToolOverrides: null) { RetryMaxSeconds = configured };
+        var connection = new McpServerConnection(server, Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance, consecutiveFailures: 20);
+        var before = DateTimeOffset.UtcNow;
+
+        await connection.ConnectAsync(ShortTimeout, CancellationToken.None);
+
+        Assert.Equal(McpConnectionStatus.Unreachable, connection.Status);
+        Assert.InRange(connection.NextRetryAt!.Value - before, TimeSpan.FromSeconds(expected - 5), TimeSpan.FromSeconds(expected + 5));
+    }
+
+    [Fact]
+    public void RetryMaxSeconds_IsReadFromMcpJsonAndLeftOutWhenUnset()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"litos-mcp-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, """
+                { "Servers": [
+                  { "Name": "ebyte", "Transport": "Http", "Url": "http://ebyte/mcp/sse", "Enabled": true, "DefaultPermission": "Full", "RetryMaxSeconds": 120 },
+                  { "Name": "other", "Transport": "Http", "Url": "http://other/mcp", "Enabled": true, "DefaultPermission": "Full" } ] }
+                """);
+
+            var config = McpConfig.Load(path);
+            Assert.Equal(120, config.Servers[0].RetryMaxSeconds);
+            Assert.Null(config.Servers[1].RetryMaxSeconds);
+
+            config.Save(path);
+            var saved = File.ReadAllText(path);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(saved, "RetryMaxSeconds"));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task ConnectAsync_FailureCountPassedToConstructor_IsWhatIncrements()
     {
         // Proves MarkUnreachable increments from the constructor-supplied count rather than
@@ -224,16 +299,17 @@ public class McpServerConnectionTests
     public async Task CallToolAsync_ServerStillGone_RethrowsAndMarksUnreachableForTheBackgroundRefresh()
     {
         var only = InProcessMcpServer.Start("echo", _ => Echo("only"));
-        var connection = new McpServerConnection(BogusServer(), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+        var connection = new McpServerConnection(BogusServer(), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance, callTimeout: TimeSpan.FromSeconds(10));
         var connected = false;
         await connection.ConnectAsync(() => connected
             ? throw new HttpRequestException("No connection could be made.")
             : only.ClientTransport, ShortTimeout, CancellationToken.None);
         connected = true;
+        Assert.Equal("only", Text(await connection.CallToolAsync("echo", new Dictionary<string, object?>(), CancellationToken.None)));
         await only.DisposeAsync();
 
         var error = await Assert.ThrowsAnyAsync<Exception>(
-            () => connection.CallToolAsync("echo", new Dictionary<string, object?>(), CancellationToken.None).AsTask());
+            async () => await connection.CallToolAsync("echo", new Dictionary<string, object?>(), CancellationToken.None));
 
         Assert.True(McpServerConnection.IsTransportFailure(error), error.GetType().FullName);
         Assert.Equal(McpConnectionStatus.Unreachable, connection.Status);

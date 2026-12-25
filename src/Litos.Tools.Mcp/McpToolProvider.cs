@@ -119,7 +119,8 @@ public sealed class McpToolProvider(McpConfigStore configStore, ILoggerFactory l
         && (a.Env ?? new Dictionary<string, string>()).OrderBy(kv => kv.Key)
             .SequenceEqual((b.Env ?? new Dictionary<string, string>()).OrderBy(kv => kv.Key))
         && a.Url == b.Url
-        && a.InheritEnvironment == b.InheritEnvironment;
+        && a.InheritEnvironment == b.InheritEnvironment
+        && a.RetryMaxSeconds == b.RetryMaxSeconds;
 
     private void RebuildToolsSnapshot()
     {
