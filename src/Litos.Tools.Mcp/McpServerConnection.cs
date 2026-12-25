@@ -52,6 +52,15 @@ public sealed class McpServerConnection(
     private McpClient? _client;
     private int _consecutiveFailures = consecutiveFailures;
 
+    /// <summary>
+    /// How the last connect built its transport, and the handshake timeout it used, kept so a tool call
+    /// that finds the session gone can reconnect the same way (see CallToolAsync). Null for a connection
+    /// made from a single ready-made transport (a test seam), which cannot be rebuilt.
+    /// </summary>
+    private Func<IClientTransport>? _transportFactory;
+    private TimeSpan _handshakeTimeout = TimeSpan.FromSeconds(30);
+    private readonly SemaphoreSlim _reconnectLock = new(1, 1);
+
     public McpServerDefinition Definition => definition;
     public string ServerName => definition.Name;
     public McpConnectionStatus Status { get; private set; } = McpConnectionStatus.Connecting;
@@ -83,7 +92,19 @@ public sealed class McpServerConnection(
     public int ConsecutiveFailures => _consecutiveFailures;
 
     public Task ConnectAsync(TimeSpan timeout, CancellationToken ct) =>
-        ConnectAsync(definition.Transport == McpTransportKind.Stdio ? BuildStdioTransport() : BuildHttpTransport(), timeout, ct);
+        ConnectAsync(() => definition.Transport == McpTransportKind.Stdio ? BuildStdioTransport() : BuildHttpTransport(), timeout, ct);
+
+    /// <summary>
+    /// Connects with a transport from <paramref name="transportFactory"/>, and keeps the factory so a
+    /// call that finds the session gone can reconnect. Internal so tests can reconnect over in-process
+    /// transports too.
+    /// </summary>
+    internal Task ConnectAsync(Func<IClientTransport> transportFactory, TimeSpan timeout, CancellationToken ct)
+    {
+        _transportFactory = transportFactory;
+        _handshakeTimeout = timeout;
+        return ConnectCoreAsync(transportFactory(), timeout, ct);
+    }
 
     /// <summary>
     /// Internal seam so tests can connect over an in-process transport (e.g. StreamClientTransport
@@ -91,7 +112,14 @@ public sealed class McpServerConnection(
     /// process/URL — exercises the exact same handshake/CallToolAsync code every production path
     /// runs, just without needing a real subprocess to spawn.
     /// </summary>
-    internal async Task ConnectAsync(IClientTransport transport, TimeSpan timeout, CancellationToken ct)
+    internal Task ConnectAsync(IClientTransport transport, TimeSpan timeout, CancellationToken ct)
+    {
+        _transportFactory = null;
+        _handshakeTimeout = timeout;
+        return ConnectCoreAsync(transport, timeout, ct);
+    }
+
+    private async Task ConnectCoreAsync(IClientTransport transport, TimeSpan timeout, CancellationToken ct)
     {
         using var timeoutCts = new CancellationTokenSource(timeout);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
@@ -167,18 +195,90 @@ public sealed class McpServerConnection(
         NextRetryAt = DateTimeOffset.UtcNow + backoff;
     }
 
+    /// <summary>
+    /// Calls a tool. If the call fails because the session or transport is gone, not because the server
+    /// answered with an error, the connection reconnects once and the call is made again.
+    /// </summary>
+    /// <remarks>
+    /// Before this, a server that restarted (an HTTP server redeployed, a stdio process that died) left
+    /// the connection Connected for the life of the process: every later call failed, with "Session ID
+    /// not found" from an SSE server or a refused connection, and McpToolProvider.RefreshAsync never
+    /// retried it, since it only retries Unreachable connections. Reconnecting here keeps the tools of a
+    /// turn already in progress working, because their McpToolProxy instances hold this same object. If
+    /// the reconnect fails, ConnectCoreAsync marks the connection Unreachable and the background refresh
+    /// takes over, as for any other unreachable server.
+    /// </remarks>
     public async ValueTask<ModelContextProtocol.Protocol.CallToolResult> CallToolAsync(
         string toolName, IReadOnlyDictionary<string, object?> arguments, CancellationToken ct)
     {
-        if (_client is null)
-            throw new InvalidOperationException($"MCP server '{definition.Name}' is not connected.");
+        var client = _client ?? throw new InvalidOperationException($"MCP server '{definition.Name}' is not connected.");
 
+        try
+        {
+            return await CallOnceAsync(client, toolName, arguments, ct);
+        }
+        catch (Exception ex) when (IsTransportFailure(ex) && !ct.IsCancellationRequested && _transportFactory is not null)
+        {
+            _logger.LogWarning(ex, "MCP server '{Server}' lost its session during '{Tool}'; reconnecting once.",
+                definition.Name, toolName);
+
+            if (!await ReconnectAsync(client, ct))
+                throw;
+
+            return await CallOnceAsync(_client!, toolName, arguments, ct);
+        }
+    }
+
+    /// <summary>
+    /// True for a failure of the connection itself: an HTTP request that failed or was refused (an SSE
+    /// server answers a lost session with 400 "Session ID not found"), a closed transport
+    /// (ClientTransportClosedException is an IOException), or a client already disposed. False for
+    /// McpException and McpProtocolException: the server is there and answered, so reconnecting would
+    /// not help.
+    /// </summary>
+    internal static bool IsTransportFailure(Exception ex) =>
+        ex is HttpRequestException or IOException or ObjectDisposedException;
+
+    /// <summary>
+    /// Reconnects unless another call already did since <paramref name="failedClient"/> failed. True when
+    /// the connection is usable again.
+    /// </summary>
+    private async Task<bool> ReconnectAsync(McpClient failedClient, CancellationToken ct)
+    {
+        await _reconnectLock.WaitAsync(ct);
+        try
+        {
+            if (!ReferenceEquals(_client, failedClient))
+                return Status == McpConnectionStatus.Connected && _client is not null;
+
+            _client = null;
+            try
+            {
+                await failedClient.DisposeAsync();
+            }
+            catch (Exception disposeError)
+            {
+                _logger.LogDebug(disposeError, "Disposing the lost MCP client of '{Server}' failed.", definition.Name);
+            }
+
+            await ConnectCoreAsync(_transportFactory!(), _handshakeTimeout, ct);
+            return Status == McpConnectionStatus.Connected && _client is not null;
+        }
+        finally
+        {
+            _reconnectLock.Release();
+        }
+    }
+
+    private async ValueTask<ModelContextProtocol.Protocol.CallToolResult> CallOnceAsync(
+        McpClient client, string toolName, IReadOnlyDictionary<string, object?> arguments, CancellationToken ct)
+    {
         using var timeoutCts = new CancellationTokenSource(_callTimeout);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
         try
         {
-            return await _client.CallToolAsync(toolName, arguments, cancellationToken: linkedCts.Token);
+            return await client.CallToolAsync(toolName, arguments, cancellationToken: linkedCts.Token);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {

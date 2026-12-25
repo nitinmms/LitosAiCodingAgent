@@ -188,4 +188,88 @@ public class McpServerConnectionTests
         // "!ct.IsCancellationRequested" distinction between the two.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => callTask);
     }
+
+    // --- Reconnecting when the session is lost ---
+    //
+    // A server that restarts (an HTTP server redeployed, a stdio process that died) used to leave the
+    // connection Connected for the life of the process, every later call failing ("Session ID not found"
+    // from an SSE server). These restart a real in-process server under a connected McpServerConnection.
+
+    private static ValueTask<CallToolResult> Echo(string text) =>
+        ValueTask.FromResult(new CallToolResult { Content = [new TextContentBlock { Text = text }] });
+
+    [Fact]
+    public async Task CallToolAsync_ServerRestarted_ReconnectsOnceAndTheCallSucceeds()
+    {
+        var first = InProcessMcpServer.Start("echo", _ => Echo("first"));
+        await using var second = InProcessMcpServer.Start("echo", _ => Echo("second"));
+        var current = first;
+        var transportsBuilt = 0;
+
+        var connection = new McpServerConnection(BogusServer(), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+        await connection.ConnectAsync(() => { transportsBuilt++; return current.ClientTransport; }, ShortTimeout, CancellationToken.None);
+        Assert.Equal("first", Text(await connection.CallToolAsync("echo", new Dictionary<string, object?>(), CancellationToken.None)));
+
+        await first.DisposeAsync(); // the server goes away under a Connected connection...
+        current = second;           // ...and comes back as a new process with no memory of the session
+
+        var result = await connection.CallToolAsync("echo", new Dictionary<string, object?>(), CancellationToken.None);
+
+        Assert.Equal("second", Text(result));
+        Assert.Equal(2, transportsBuilt);
+        Assert.Equal(McpConnectionStatus.Connected, connection.Status);
+    }
+
+    [Fact]
+    public async Task CallToolAsync_ServerStillGone_RethrowsAndMarksUnreachableForTheBackgroundRefresh()
+    {
+        var only = InProcessMcpServer.Start("echo", _ => Echo("only"));
+        var connection = new McpServerConnection(BogusServer(), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+        var connected = false;
+        await connection.ConnectAsync(() => connected
+            ? throw new HttpRequestException("No connection could be made.")
+            : only.ClientTransport, ShortTimeout, CancellationToken.None);
+        connected = true;
+        await only.DisposeAsync();
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(
+            () => connection.CallToolAsync("echo", new Dictionary<string, object?>(), CancellationToken.None).AsTask());
+
+        Assert.True(McpServerConnection.IsTransportFailure(error), error.GetType().FullName);
+        Assert.Equal(McpConnectionStatus.Unreachable, connection.Status);
+        Assert.NotNull(connection.NextRetryAt);
+    }
+
+    [Fact]
+    public async Task CallToolAsync_ServerAnswersWithAProtocolError_DoesNotReconnect()
+    {
+        await using var server = InProcessMcpServer.Start("echo", _ => Echo("hello"));
+        var transportsBuilt = 0;
+        var connection = new McpServerConnection(BogusServer(), Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+        await connection.ConnectAsync(() => { transportsBuilt++; return server.ClientTransport; }, ShortTimeout, CancellationToken.None);
+
+        await Assert.ThrowsAnyAsync<ModelContextProtocol.McpException>(
+            () => connection.CallToolAsync("no-such-tool", new Dictionary<string, object?>(), CancellationToken.None).AsTask());
+
+        Assert.Equal(1, transportsBuilt);
+        Assert.Equal(McpConnectionStatus.Connected, connection.Status);
+    }
+
+    [Theory]
+    [InlineData(typeof(HttpRequestException), true)]
+    [InlineData(typeof(IOException), true)]
+    [InlineData(typeof(ObjectDisposedException), true)]
+    [InlineData(typeof(ModelContextProtocol.McpException), false)]
+    [InlineData(typeof(TimeoutException), false)]
+    [InlineData(typeof(InvalidOperationException), false)]
+    public void IsTransportFailure_OnlyForTheConnectionItself(Type type, bool expected)
+    {
+        var ex = type == typeof(ObjectDisposedException)
+            ? new ObjectDisposedException("client")
+            : (Exception)Activator.CreateInstance(type, "x")!;
+
+        Assert.Equal(expected, McpServerConnection.IsTransportFailure(ex));
+    }
+
+    private static string Text(CallToolResult result) => Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
 }
