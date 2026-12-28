@@ -2,6 +2,7 @@
 @implements IDisposable
 @inject NavigationManager Nav
 @using Litos.VoiceDrive.Core.Realtime
+@using Litos.VoiceDrive.Agent
 
 <div class="top">
     <div style="display:flex;align-items:center;gap:8px">
@@ -14,7 +15,7 @@
 
 <section class="sec">
     <h2>Conversation</h2>
-    <div class="row"><div class="lbl">How it talks<span class="sub">A live back-and-forth with the model you choose below. Talk over it any time; say "stand by" to send it to sleep until the wake word. When paired, it hands tasks to Litos on your PC, which also remembers you across drives.</span></div></div>
+    <div class="row"><div class="lbl">How it talks<span class="sub">A live back-and-forth with the model you choose below. Talk over it any time; say "stand by" to send it to sleep until the wake word. It hands tasks to Litos, the agent in this app, which makes files, reads what you share and remembers you across drives.</span></div></div>
         <div class="row">
             <label class="lbl" for="provider">Live model from<span class="sub">Each needs its own key below. Applies from the next Start.</span></label>
             <select id="provider" value="@S.LiveProvider" @onchange="e => Update(s => s with { LiveProvider = e.Value!.ToString()! })">
@@ -56,14 +57,6 @@
                 <input id="gsearch" type="checkbox" checked="@S.LiveGoogleSearch" @onchange="e => Update(s => s with { LiveGoogleSearch = (bool)e.Value! })" />
             </div>
         }
-        <div class="row">
-            <div class="lbl">Litos on your PC<span class="sub">@(Host.Pairing is null
-                ? "Not paired: pair with your PC to let the live model hand tasks to Litos, and check facts with it."
-                : S.Provider == RealtimeProvider.Gemini && S.LiveGoogleSearch
-                    ? "Paired: tasks for your PC go to Litos, and so do facts Google Search can't settle."
-                    : "Paired: tasks for your PC go to Litos, and so do facts the model isn't sure of.")</span></div>
-            <span class="val @(Host.Pairing is null ? "" : "ok")">@(Host.Pairing is null ? "Off" : "On")</span>
-        </div>
         <div class="row col">
             <label class="lbl" for="transcriber">Your words for Litos<span class="sub">@TranscriberHint()</span></label>
             <div class="rowbtns">
@@ -87,6 +80,57 @@
                 <option value="auto">Normal</option><option value="low">Patient</option><option value="high">Quick</option>
             </select>
         </div>
+</section>
+
+<section class="sec">
+    <h2>Litos</h2>
+    <div class="row col">
+        <div class="lbl">Litos's model<span class="sub">The text model Litos thinks with: making files, reading what you share, memory. It uses your own keys; the Gemini and OpenRouter keys above work here too. Now: @(_litosNow ?? "…")</span></div>
+        <div class="rowbtns">
+            <select value="@S.LitosProvider" @onchange="e => ChooseLitosProvider(e.Value!.ToString()!)">
+                <option value="">Automatic</option>
+                @foreach (var cp in ChatProviderNames) { <option value="@cp" disabled="@(LitosKeyStore.Get(cp) is null)">@ChatProviders.Name(cp)@(LitosKeyStore.Get(cp) is null ? " (no key)" : "")</option> }
+            </select>
+            @if (S.LitosProvider.Length > 0)
+            {
+                <select value="@S.LitosModel" @onchange="e => ChooseLitosModel(e.Value!.ToString()!)">
+                    <option value="">Its default</option>
+                    @if (S.LitosModel.Length > 0 && !_litosModels.Contains(S.LitosModel)) { <option value="@S.LitosModel">@S.LitosModel</option> }
+                    @foreach (var m in _litosModels) { <option value="@m">@m</option> }
+                </select>
+            }
+        </div>
+        @if (_litosModelsProblem is not null) { <span class="sub">Couldn't get the list: @_litosModelsProblem</span> }
+    </div>
+    @foreach (var k in ExtraKeys)
+    {
+        <div class="row col">
+            <div class="lbl">@k.Label<span class="sub">@k.Hint</span></div>
+            @if (LitosKeyStore.Get(k.Name) is { } saved)
+            {
+                <div class="rowbtns"><span class="val">@LiveKeyStore.Mask(saved)</span><button class="small danger" @onclick="() => ClearLitosKey(k.Name)">Remove</button></div>
+            }
+            else
+            {
+                <div class="rowbtns"><input type="password" autocomplete="off" placeholder="@k.Placeholder" @bind="_newKeys[k.Name]" />
+                    <button class="small" disabled="@string.IsNullOrWhiteSpace(_newKeys[k.Name])" @onclick="() => SaveLitosKey(k.Name)">Save</button></div>
+            }
+        </div>
+    }
+    <div class="row"><div class="lbl">Memory<span class="sub">What Litos has learnt about you on this phone. It stays here, and in your backups.</span></div><span class="val">@(_memories?.ToString() ?? "…")</span></div>
+</section>
+
+<section class="sec">
+    <h2>Back up</h2>
+    <div class="row col">
+        <div class="lbl">Keys, settings, memory, lists and reminders<span class="sub">Android keeps most of this when you reinstall, but never your keys. A backup file keeps everything, locked with a passphrase you choose: save it to Google Drive or send it to your new phone. Without the passphrase nobody can open it, not even you.</span></div>
+        <input type="password" autocomplete="new-password" placeholder="Passphrase (at least 6 characters)" @bind="_passphrase" @bind:event="oninput" />
+        <div class="rowbtns">
+            <button class="small" disabled="@(_busy || (_passphrase?.Length ?? 0) < 6)" @onclick="BackUp">Back up</button>
+            <button class="small" disabled="@(_busy || (_passphrase?.Length ?? 0) < 6)" @onclick="Restore">Restore…</button>
+        </div>
+        @if (_backupResult is not null) { <span class="sub">@_backupResult</span> }
+    </div>
 </section>
 
 <section class="sec">
@@ -129,7 +173,7 @@
 
 <section class="sec">
     <h2>Privacy</h2>
-    <div class="row"><div class="lbl">What leaves the phone<span class="sub">Nothing while waiting for the wake word: that runs on the phone. After it, your voice goes to the live model's provider. When paired, what was said goes to your PC over your AWS queues. Files you share go to your PC through your S3 bucket (deleted there after 7 days), where the PC's model reads them; what it found then goes to the live model. Photos are sent without the place they were taken.</span></div></div>
+    <div class="row"><div class="lbl">What leaves the phone<span class="sub">Nothing while waiting for the wake word: that runs on the phone. After it, your voice goes to the live model's provider. Litos runs in this app: your memory, lists, history and the files you share stay on the phone (shared files are deleted after 30 days). What Litos is asked, and the files it reads for you, go to the AI provider of the key you gave it, and web searches go to Tavily when you add its key. Photos are sent without the place they were taken.</span></div></div>
 </section>
 
 <section class="sec">
@@ -148,6 +192,103 @@
 
     static readonly RealtimeProvider[] Providers = [RealtimeProvider.OpenRouter, RealtimeProvider.Gemini];
 
+    static readonly string[] ChatProviderNames = [ChatProviders.Gemini, ChatProviders.OpenRouter, ChatProviders.Anthropic, ChatProviders.OpenAI];
+
+    sealed record ExtraKey(string Name, string Label, string Hint, string Placeholder);
+
+    static readonly ExtraKey[] ExtraKeys =
+    [
+        new("anthropic", "Anthropic key", "For Claude as Litos's model. Optional.", "sk-ant-…"),
+        new("openai", "OpenAI key", "For GPT as Litos's model, and pictures. Optional.", "sk-…"),
+        new("tavily", "Tavily key", "Better web search for Litos. Optional: without it Litos searches through Gemini or OpenRouter.", "tvly-…"),
+    ];
+
+    readonly Dictionary<string, string?> _newKeys = ExtraKeys.ToDictionary(k => k.Name, _ => (string?)null);
+    IReadOnlyList<string> _litosModels = [];
+    string? _litosModelsProblem, _litosNow, _passphrase, _backupResult;
+    int? _memories;
+    bool _busy;
+
+    async Task RefreshLitos()
+    {
+        _litosNow = await Host.LitosModelLabelAsync();
+        _memories = await Host.Litos.Memory.CountAsync();
+        if (S.LitosProvider.Length > 0) (_litosModels, _litosModelsProblem) = await Host.LitosModelsAsync(S.LitosProvider);
+        Refresh();
+    }
+
+    async Task ChooseLitosProvider(string provider)
+    {
+        Update(s => s with { LitosProvider = provider, LitosModel = "" });
+        _litosModels = [];
+        await RefreshLitos();
+    }
+
+    async Task ChooseLitosModel(string model)
+    {
+        Update(s => s with { LitosModel = model });
+        await RefreshLitos();
+    }
+
+    async Task SaveLitosKey(string name)
+    {
+        var key = _newKeys[name]?.Trim();
+        _newKeys[name] = null;
+        if (string.IsNullOrEmpty(key)) return;
+        try { await LitosKeyStore.SaveAsync(name, key); }
+        catch (Exception ex) { _backupResult = "Couldn't save the key securely: " + ex.Message; }
+        await RefreshLitos();
+    }
+
+    async Task ClearLitosKey(string name)
+    {
+        LitosKeyStore.Clear(name);
+        if (S.LitosProvider == name) Update(s => s with { LitosProvider = "", LitosModel = "" });
+        await RefreshLitos();
+    }
+
+    async Task BackUp()
+    {
+        _busy = true;
+        _backupResult = "Making the backup…";
+        try
+        {
+            var passphrase = _passphrase!;
+            var path = await Task.Run(() => Host.BackUp(passphrase));
+            _backupResult = "Made. Choose where to keep it, such as Google Drive. Remember the passphrase: it can't be recovered.";
+            await Share.Default.RequestAsync(new ShareFileRequest { Title = "Litos backup", File = new ShareFile(path, "application/octet-stream") });
+        }
+        catch (Exception ex) { _backupResult = "Couldn't make the backup: " + ex.Message; }
+        _busy = false;
+    }
+
+    async Task Restore()
+    {
+        _busy = true;
+        try
+        {
+            var picked = await FilePicker.Default.PickAsync(new PickOptions { PickerTitle = "Choose a Litos backup" });
+            if (picked is null) { _busy = false; return; }
+            _backupResult = "Restoring…";
+            Refresh();
+            byte[] bytes;
+            await using (var stream = await picked.OpenReadAsync())
+            using (var copy = new MemoryStream())
+            {
+                await stream.CopyToAsync(copy);
+                bytes = copy.ToArray();
+            }
+            _backupResult = await Host.RestoreAsync(bytes, _passphrase!);
+            _passphrase = null;
+            foreach (var p in Providers)
+                _live[p].MaskedKey = await LiveKeyStore.LoadAsync(p) is { } key ? LiveKeyStore.Mask(key) : null;
+            await RefreshLitos();
+        }
+        catch (Litos.VoiceDrive.Agent.Backup.BackupProblem problem) { _backupResult = problem.Message; }
+        catch (Exception ex) { _backupResult = "Couldn't restore: " + ex.Message; }
+        _busy = false;
+    }
+
     sealed class LiveKeyState
     {
         public string? MaskedKey, NewKey, Result, ListProblem;
@@ -164,6 +305,7 @@
     protected override async Task OnInitializedAsync()
     {
         Host.Changed += Refresh;
+        _ = RefreshLitos();
         _transcribers = LiveModelList.Load(LiveModelList.TranscriptionKey);
         _ = LoadTranscribers(); // always the current list from OpenRouter
         foreach (var p in Providers)
@@ -266,7 +408,6 @@
             LiveTranscribers.Auto => "Each thing you say is transcribed with Gemini 3.1 Flash-Lite on your OpenRouter key: about $0.001 a minute of talking.",
             _ => "Each thing you say is transcribed with this model on your OpenRouter key, so Litos knows the whole conversation.",
         };
-        if (Host.Pairing is null) what += " Only used when paired with your PC.";
         if (TranscriptionNeedsKey() && _live[RealtimeProvider.OpenRouter].MaskedKey is null) what += " Needs an OpenRouter key (above).";
         if (_transcribersProblem is { } problem) what += $" Couldn't refresh the list ({problem}).";
         return what;

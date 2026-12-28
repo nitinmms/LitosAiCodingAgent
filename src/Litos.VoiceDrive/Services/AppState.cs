@@ -38,6 +38,12 @@ public sealed record VoiceSettings
     /// <summary>Live mode: turn-taking, "auto", "low" (waits longer before answering) or "high".</summary>
     public string LiveEagerness { get; init; } = "auto";
 
+    /// <summary>Litos on the phone (§4.7): the provider of its text model, or empty for the first one with a key.</summary>
+    public string LitosProvider { get; init; } = "";
+
+    /// <summary>Litos's model id at <see cref="LitosProvider"/>, or empty for the automatic choice (a fast, capable model).</summary>
+    public string LitosModel { get; init; } = "";
+
     public RealtimeProvider Provider => LiveProvider == LiveProviders.Gemini ? RealtimeProvider.Gemini : RealtimeProvider.OpenRouter;
 
     public string LiveModel => Provider == RealtimeProvider.Gemini ? LiveGeminiModel : LiveOpenRouterModel;
@@ -99,12 +105,62 @@ public static class LiveKeyStore
         }
     }
 
-    public static Task SaveAsync(RealtimeProvider provider, string key) => SecureStorage.Default.SetAsync(Key(provider), key.Trim());
+    public static Task SaveAsync(RealtimeProvider provider, string key) => LitosKeyStore.SaveAsync(provider == RealtimeProvider.Gemini ? "gemini" : "openrouter", key);
 
-    public static void Clear(RealtimeProvider provider) => SecureStorage.Default.Remove(Key(provider));
+    public static void Clear(RealtimeProvider provider) => LitosKeyStore.Clear(provider == RealtimeProvider.Gemini ? "gemini" : "openrouter");
 
     /// <summary>"sk-or-…1a2b": enough to recognise it, never enough to use it.</summary>
     public static string Mask(string key) => key.Length <= 10 ? "…" : key[..6] + "…" + key[^4..];
+}
+
+/// <summary>
+/// Every key the app keeps (live mode's Gemini and OpenRouter keys, and Litos's Anthropic, OpenAI and Tavily keys), in
+/// SecureStorage only, with a copy in memory so Litos can read them without waiting. The Gemini and OpenRouter keys are
+/// the same ones live mode uses.
+/// </summary>
+public static class LitosKeyStore
+{
+    public static readonly string[] Names = ["gemini", "openrouter", "anthropic", "openai", "tavily"];
+
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _keys = new();
+
+    static string StorageKey(string name) => name + "-key";
+
+    /// <summary>Reads every key once, at app start.</summary>
+    public static async Task LoadAllAsync()
+    {
+        foreach (var name in Names)
+        {
+            try
+            {
+                var key = await SecureStorage.Default.GetAsync(StorageKey(name));
+                if (string.IsNullOrWhiteSpace(key)) _keys.TryRemove(name, out _);
+                else _keys[name] = key;
+            }
+            catch (Exception)
+            {
+                SecureStorage.Default.Remove(StorageKey(name)); // unreadable after a restore: the user enters it again
+                _keys.TryRemove(name, out _);
+            }
+        }
+    }
+
+    public static string? Get(string name) => _keys.TryGetValue(name, out var key) ? key : null;
+
+    /// <summary>The keys there are, for the passphrase-sealed backup file only.</summary>
+    public static IReadOnlyDictionary<string, string> All => new Dictionary<string, string>(_keys);
+
+    public static async Task SaveAsync(string name, string key)
+    {
+        await SecureStorage.Default.SetAsync(StorageKey(name), key.Trim());
+        _keys[name] = key.Trim();
+    }
+
+    public static void Clear(string name)
+    {
+        SecureStorage.Default.Remove(StorageKey(name));
+        _keys.TryRemove(name, out _);
+    }
 }
 
 /// <summary>

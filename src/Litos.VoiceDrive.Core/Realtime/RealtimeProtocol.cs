@@ -33,8 +33,11 @@ public sealed record RealtimeOptions
     /// </summary>
     public bool GoogleSearch { get; init; } = true;
 
-    /// <summary>Offer the ask_litos tool (the phone is paired with Litos on the PC). Set by the drive, not by the user.</summary>
+    /// <summary>Offer the ask_litos tool (Litos in the app has a key). Set by the drive, not by the user.</summary>
     public bool AskLitos { get; init; }
+
+    /// <summary>Functions the phone answers itself (notes and reminders); set by the drive at each wake.</summary>
+    public IReadOnlyList<LocalTool> LocalTools { get; init; } = [];
 
     /// <summary>Whether this session actually has Google Search: asked for, and on a provider that has it.</summary>
     public bool HasGoogleSearch => GoogleSearch && Provider == RealtimeProvider.Gemini;
@@ -82,7 +85,7 @@ public sealed record RealtimeOptions
 
 /// <summary>
 /// The tools a live session offers, the same for every provider apart from Google Search (Gemini only): ask_litos
-/// hands a request to Litos on the user's PC, and is also the fallback for facts when search is missing or unclear.
+/// hands a request to Litos in the app, and is also the fallback for facts when search is missing or unclear.
 /// </summary>
 public static class RealtimeTools
 {
@@ -98,31 +101,33 @@ public static class RealtimeTools
         + "goodbye such as \"Okay, call me when you need me\", then call stand_by.";
 
     const string AskLitosDescription =
-        "Hand a request to the Litos agent on the user's PC, which can act: create documents, PDFs, spreadsheets and images, "
-        + "send files to the driver's phone, do tasks on the PC, work with the user's files, email and calendar, keep notes and to-do lists, recall "
-        + "earlier conversations, and check facts you couldn't confirm. Returns its answer as text.";
+        "Hand a request to Litos, the user's AI agent in this app on their phone, which can act: make documents, PDFs, Word, "
+        + "Excel and PowerPoint files and pictures (saved to the phone), read and search the files the driver shared, search the web, "
+        + "work out sums over a spreadsheet, remember things about the driver, recall earlier drives, and check facts you couldn't "
+        + "confirm. Returns its answer as text.";
 
-    const string TaskDescription = "The full request in plain words, with any names, dates or details the driver gave, and whether the result should be sent to their phone.";
+    const string TaskDescription = "The full request in plain words, with any names, dates or details the driver gave, and the kind of file wanted if any.";
 
     const string AskLitosGuidance =
-        "You are the voice; the Litos agent on the user's PC does the work, and ask_litos is how you reach it. Through it you "
-        + "can create documents, PDFs, spreadsheets and images, send files to the driver's phone, do tasks on their PC, work "
-        + "with their files, email and calendar, keep their notes and to-do lists, and recall earlier conversations. When the "
-        + "driver asks for any of these, call ask_litos at once; they don't have to mention a tool. For a note or list item "
-        + "(\"note: call the CA\", \"add milk to my list\"), pass it on in the driver's own words and say \"Noted\" without "
-        + "waiting for the answer; if Litos's answer says it failed, tell the driver. Never say you can't do or send something before asking "
+        "You are the voice; Litos, the agent in this app, does the work, and ask_litos is how you reach it. Through it you "
+        + "can make documents, PDFs, spreadsheets, slides and pictures on the driver's phone, search and read the files they "
+        + "shared, search the web, and recall earlier drives and what the driver told you before. When the "
+        + "driver asks for any of these, call ask_litos at once; they don't have to mention a tool. Never say you can't do or send something before asking "
         + "Litos: if it can't be done, its answer will say so. \"Litos\", \"the Litos agent\" and \"the Litos tool\" all mean "
         + "ask_litos. If you say you'll ask Litos, call ask_litos in that same turn, and call it again when the driver changes "
-        + "or adds to the request. Apart from notes, say something is done or sent only when Litos's answer says so.";
+        + "or adds to the request. Say something is done or sent only when Litos's answer says so.";
 
     const string NotConnectedGuidance =
-        "You aren't connected to the Litos agent on the user's PC right now, so you can't create or send files, do tasks or "
-        + "recall earlier drives. If the driver asks for that, say the phone needs to be paired with their PC in the app's settings.";
+        "Litos, the agent in this app, has no AI key yet, so you can't make files, search the driver's shared files or "
+        + "recall earlier drives. If the driver asks for that, say a key for Litos is needed in the app's Settings.";
 
     public static string Guidance(RealtimeOptions options)
     {
         var search = options.HasGoogleSearch;
-        if (!search && !options.AskLitos) return "If you don't know something current or aren't sure of a fact, say so instead of guessing. " + NotConnectedGuidance + " " + StandByGuidance;
+        var local = string.Join(" ", options.LocalTools.Select(t => t.Guidance).Where(g => g.Length > 0));
+        if (!search && !options.AskLitos)
+            return "If you don't know something current or aren't sure of a fact, say so instead of guessing. " + NotConnectedGuidance + " "
+                + (local.Length > 0 ? local + " " : "") + StandByGuidance;
         var lines = new List<string>();
         if (search) lines.Add("For facts, dates, names, numbers and anything current, check with Google Search before answering.");
         if (options.AskLitos)
@@ -139,6 +144,7 @@ public static class RealtimeTools
             lines.Add("If search doesn't give a clear answer, say you aren't sure instead of guessing.");
             lines.Add(NotConnectedGuidance);
         }
+        if (local.Length > 0) lines.Add(local);
         lines.Add(StandByGuidance);
         return string.Join(" ", lines);
     }
@@ -159,6 +165,14 @@ public static class RealtimeTools
                     ["properties"] = new JsonObject { ["task"] = new JsonObject { ["type"] = "string", ["description"] = TaskDescription } },
                     ["required"] = new JsonArray("task"),
                 },
+            });
+        foreach (var tool in options.LocalTools)
+            tools.Add(new JsonObject
+            {
+                ["type"] = "function",
+                ["name"] = tool.Name,
+                ["description"] = tool.Description,
+                ["parameters"] = tool.Parameters.DeepClone(),
             });
         tools.Add(new JsonObject
         {
@@ -189,6 +203,15 @@ public static class RealtimeTools
                     ["properties"] = new JsonObject { ["task"] = new JsonObject { ["type"] = "STRING", ["description"] = TaskDescription } },
                     ["required"] = new JsonArray("task"),
                 },
+            });
+        // Answered at once on the phone, but non-blocking too, so a reply already under way isn't held up.
+        foreach (var tool in options.LocalTools)
+            functions.Add(new JsonObject
+            {
+                ["name"] = tool.Name,
+                ["description"] = tool.Description,
+                ["behavior"] = "NON_BLOCKING",
+                ["parameters"] = tool.GeminiParameters(),
             });
         // No parameters: Gemini takes a declaration without them. Never answered: the session closes instead.
         functions.Add(new JsonObject { ["name"] = StandBy, ["description"] = StandByDescription });

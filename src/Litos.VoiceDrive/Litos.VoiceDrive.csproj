@@ -44,6 +44,7 @@
 
     <ItemGroup>
         <ProjectReference Include="..\Litos.VoiceDrive.Core\Litos.VoiceDrive.Core.csproj" />
+        <ProjectReference Include="..\Litos.VoiceDrive.Agent\Litos.VoiceDrive.Agent.csproj" />
     </ItemGroup>
 
 </Project>

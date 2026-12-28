@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Litos running on the phone (docs/ReadMe_VoiceDrive_PhoneFirst.md): the agent and its providers, memory and
+       history, the tools, reading shared files, and making PDF, Word, Excel, PowerPoint and image files. Nothing here
+       is Android or iPhone code, so all of it is tested on a PC. Every package is MIT, BSD or Apache-2.0 (§10). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Litos.VoiceDrive.Core\Litos.VoiceDrive.Core.csproj" />
+    <ProjectReference Include="..\Litos.Agent\Litos.Agent.csproj" />
+    <ProjectReference Include="..\Litos.Persistence\Litos.Persistence.csproj" />
+    <ProjectReference Include="..\Litos.Providers.OpenRouter\Litos.Providers.OpenRouter.csproj" />
+    <ProjectReference Include="..\Litos.Providers.Gemini\Litos.Providers.Gemini.csproj" />
+    <ProjectReference Include="..\Litos.Providers.Anthropic\Litos.Providers.Anthropic.csproj" />
+    <ProjectReference Include="..\Litos.Providers.OpenAI\Litos.Providers.OpenAI.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.1" />
+    <!-- Newer than the version Microsoft.Data.Sqlite brings, which has a known vulnerability (§9). -->
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
+    <PackageReference Include="PdfPig" Version="0.1.13" />
+    <PackageReference Include="AngleSharp" Version="1.11.4" />
+    <PackageReference Include="DocumentFormat.OpenXml" Version="3.4.1" />
+    <PackageReference Include="ClosedXML" Version="0.105.1" />
+    <!-- Comes in through ClosedXML. Kept below 2.0: 2.x moved to the Six Labors Split License (§10). -->
+    <PackageReference Include="SixLabors.Fonts" Version="[1.0.0,2.0.0)" />
+    <PackageReference Include="Jint" Version="4.19.0" />
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="3.119.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Noto Sans and Noto Sans Devanagari (SIL Open Font License 1.1, Fonts/OFL.txt): PDFs and pictures look the same on every phone, and Hindi is drawn properly. -->
+    <EmbeddedResource Include="Fonts\*.ttf" LogicalName="Fonts.%(Filename)%(Extension)" />
+    <None Include="Fonts\OFL.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Litos.VoiceDrive.Agent.Tests" />
+  </ItemGroup>
+
+</Project>

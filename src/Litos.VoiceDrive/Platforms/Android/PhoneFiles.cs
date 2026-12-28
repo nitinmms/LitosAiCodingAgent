@@ -101,6 +101,53 @@ public sealed class PhoneFiles
         Start(file.FileId);
     }
 
+    /// <summary>
+    /// A file Litos made on the phone (§4.6): listed on the Files screen, copied to Download/Litos, with a notification.
+    /// Litos tells the driver itself, so nothing is announced here. The answer, for the model, says where it went.
+    /// </summary>
+    public string AddMade(string path, string name)
+    {
+        var file = new ReceivedFile
+        {
+            FileId = "made-" + Guid.NewGuid().ToString("N")[..12],
+            Name = SafeName(name),
+            Size = new FileInfo(path).Length,
+            ContentType = ContentTypeOf(name),
+            Url = "",
+            ExpiresAt = DateTimeOffset.MaxValue,
+            ReceivedAt = DateTimeOffset.Now,
+            Status = ReceivedFileStatus.Saved,
+            LocalPath = path,
+        };
+        var downloads = CopyToDownloads(file, path);
+        file = file with { DownloadsUri = downloads };
+        lock (_gate)
+        {
+            _files.Add(file);
+            SaveIndex();
+        }
+        _log($"Litos made {file.Name} ({file.Size:N0} bytes).");
+        Notify(file, made: true);
+        Changed?.Invoke();
+        return downloads is null
+            ? "It is on the app's Files screen (it couldn't be copied to Downloads), with a notification to open it."
+            : "It is in the phone's Downloads/Litos folder and on the app's Files screen, with a notification to open it.";
+    }
+
+    static string ContentTypeOf(string name) => Path.GetExtension(name).ToLowerInvariant() switch
+    {
+        ".pdf" => "application/pdf",
+        ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".csv" => "text/csv",
+        ".md" => "text/markdown",
+        ".txt" => "text/plain",
+        _ => "application/octet-stream",
+    };
+
     public void Delete(string fileId)
     {
         ReceivedFile? file;
@@ -226,7 +273,7 @@ public sealed class PhoneFiles
         }
     }
 
-    void Notify(ReceivedFile file)
+    void Notify(ReceivedFile file, bool made = false)
     {
         try
         {
@@ -235,7 +282,7 @@ public sealed class PhoneFiles
             var open = new Intent(_ctx, typeof(MainActivity)).SetAction(MainActivity.OpenFilesAction).AddFlags(ActivityFlags.NewTask | ActivityFlags.SingleTop);
             var pending = PendingIntent.GetActivity(_ctx, file.FileId.GetHashCode(), open, PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
             var notification = new Notification.Builder(_ctx, ChannelId)
-                .SetContentTitle("Litos sent you a file")!
+                .SetContentTitle(made ? "Litos made a file" : "Litos sent you a file")!
                 .SetContentText($"{file.Name} is in Download/Litos and in the app's Files.")!
                 .SetSmallIcon(_ctx.ApplicationInfo!.Icon)!
                 .SetContentIntent(pending)!

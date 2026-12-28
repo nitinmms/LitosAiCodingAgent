@@ -84,9 +84,15 @@ public sealed class RealtimeDrive
     /// <summary>Files that became ready after a session's instructions were made but before it opened. Under <see cref="_gate"/>.</summary>
     readonly List<Notice> _filesWhileConnecting = new();
 
-    /// <summary>A line of Litos's to pass on, or (<paramref name="IsFile"/>) the note that hands over a shared file.</summary>
-    readonly record struct Notice(string Text, bool IsFile = false);
+    /// <summary>
+    /// A line of Litos's to pass on; or (<paramref name="IsFile"/>) the note that hands over a shared file; or
+    /// (<paramref name="IsReminder"/>) a reminder the driver set, now due.
+    /// </summary>
+    readonly record struct Notice(string Text, bool IsFile = false, bool IsReminder = false);
     volatile bool _standByHeard;
+
+    /// <summary>A reminder came due while standing by: the next wait for the wake word ends at once (after any call).</summary>
+    volatile bool _reminderWake;
 
     /// <param name="newSession">Makes the session for the options' provider; usually <see cref="RealtimeSessionBase.Create"/> over a WebSocket.</param>
     /// <param name="apiKey">The saved key for a provider, or null.</param>
@@ -187,6 +193,12 @@ public sealed class RealtimeDrive
     /// <summary>What the driver said, when the provider transcribes it (Gemini does; OpenRouter doesn't).</summary>
     public event Action<string>? Heard;
 
+    /// <summary>
+    /// The functions the phone answers itself (notes and reminders, <see cref="Tasks.PhoneTaskTools"/>), made at each
+    /// wake so their guidance has the time then. Offered paired or not.
+    /// </summary>
+    public Func<IReadOnlyList<LocalTool>>? LocalTools { get; init; }
+
     /// <summary>Steering-wheel button or Talk on screen: wakes it without the wake word, or interrupts it while it talks.</summary>
     public void Press()
     {
@@ -242,6 +254,42 @@ public sealed class RealtimeDrive
             else if (State == RealtimeState.Connecting) _filesWhileConnecting.Add(new Notice(note, IsFile: true));
         }
     }
+
+    /// <summary>
+    /// A reminder the driver set is due (docs/ReadMe_VoiceDrive_PhoneFirst.md §4.3): in a conversation, said at its next
+    /// pause; standing by, a chime, then a conversation opens to say it; on a phone call, once the call ends. Any thread.
+    /// </summary>
+    public void Remind(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        text = text.Trim();
+        lock (_gate)
+        {
+            if (_liveNotices is { } live)
+            {
+                live.Enqueue(new Notice(text, IsReminder: true));
+                return;
+            }
+            if (State == RealtimeState.Connecting)
+            {
+                _filesWhileConnecting.Add(new Notice(text, IsReminder: true));
+                return;
+            }
+        }
+        HoldReminder(text);
+    }
+
+    void HoldReminder(string text)
+    {
+        _held.Enqueue($"While you were standing by, a reminder the driver set came due: \"{text}\". Ask whether it's done or should wait.");
+        _reminderWake = true;
+        lock (_gate) _manualWake.TrySetResult();
+        _log("A reminder is due: opening a conversation to say it.");
+        Changed?.Invoke();
+    }
+
+    static string ReminderNote(string text) =>
+        $"A reminder the driver set is due now: \"{text}\". Tell the driver now, briefly, and ask whether it's done or should wait.";
 
     static string HeldNotice(string text) => $"While you were standing by, Litos on the PC sent this for the driver: \"{text}\"";
 
@@ -312,6 +360,7 @@ public sealed class RealtimeDrive
                 await callOver.WaitAsync(ct);
                 continue;
             }
+            if (WokenForReminder()) return;
             using var either = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var heard = _io.WaitForWakeWordAsync(either.Token);
             var first = await Task.WhenAny(heard, manual, callStarted);
@@ -320,9 +369,19 @@ public sealed class RealtimeDrive
             ct.ThrowIfCancellationRequested();
             if (first == callStarted) continue;
             if (first == heard) await heard; // a failure of the listener itself surfaces here
+            else if (WokenForReminder()) return;
             _log(first == manual ? "Woken by button." : "Woken by the wake word.");
             return;
         }
+    }
+
+    bool WokenForReminder()
+    {
+        if (!_reminderWake) return false;
+        _reminderWake = false;
+        _io.PlayTone(DriveTone.Reminder);
+        _log("Woken for a reminder.");
+        return true;
     }
 
     async Task RunSessionAsync(CancellationToken ct)
@@ -330,7 +389,7 @@ public sealed class RealtimeDrive
         lock (_gate) _filesWhileConnecting.Clear();
         var wakeAt = _clock.GetTimestamp();
         SetState(RealtimeState.Connecting); // from here on, a file that becomes ready waits for the session to open
-        var options = _options() with { AskLitos = AskLitos is not null };
+        var options = _options() with { AskLitos = AskLitos is not null, LocalTools = LocalTools?.Invoke() ?? [] };
         if (DriverProfile?.Invoke() is { Length: > 0 } profile)
             options = options with { Instructions = options.Instructions + " " + ProfileNote(profile) };
         if (Ledger is { } ledger && ConversationNote(ledger.Lines, _clock.GetUtcNow()) is { } recap)
@@ -491,13 +550,15 @@ public sealed class RealtimeDrive
             // Notices not yet said wait for the next wake; that session starts with the shared files anyway.
             lock (_gate) _liveNotices = null;
             while (notices.TryDequeue(out var notice))
-                if (!notice.IsFile) _held.Enqueue(HeldNotice(notice.Text));
+                if (notice.IsReminder) HoldReminder(notice.Text);
+                else if (!notice.IsFile) _held.Enqueue(HeldNotice(notice.Text));
             // Asks still running carry on (to the end of the drive): their answers are held for the next wake, as is
             // any answer that came but wasn't handed over.
             lock (inbox)
             {
                 inbox.Open = false;
-                while (inbox.Results.TryDequeue(out var left)) Hold(left.Task, left.Output);
+                while (inbox.Results.TryDequeue(out var left))
+                    if (!left.Local) Hold(left.Task, left.Output); // a note or reminder is already saved
             }
         }
     }
@@ -506,7 +567,8 @@ public sealed class RealtimeDrive
     sealed class AskInbox
     {
         public bool Open = true;
-        public readonly System.Collections.Concurrent.ConcurrentQueue<(RealtimeEvent.FunctionCall Call, string Task, string Output, TimeSpan Took)> Results = new();
+        /// <summary><c>Local</c>: answered on the phone (notes, reminders), not by Litos.</summary>
+        public readonly System.Collections.Concurrent.ConcurrentQueue<(RealtimeEvent.FunctionCall Call, string Task, string Output, TimeSpan Took, bool Local)> Results = new();
     }
 
     void Hold(string task, string answer)
@@ -648,7 +710,7 @@ public sealed class RealtimeDrive
                         {
                             lock (inbox)
                             {
-                                if (inbox.Open) results.Enqueue((call, task, output, _clock.GetElapsedTime(askedAt)));
+                                if (inbox.Open) results.Enqueue((call, task, output, _clock.GetElapsedTime(askedAt), false));
                                 else Hold(task, output);
                             }
                         }, () => Interlocked.Decrement(ref pendingAsks), ct);
@@ -657,6 +719,20 @@ public sealed class RealtimeDrive
                         _standByHeard = false;
                         if (standByAt is null) _log("You asked it to stand by: closing once it has finished speaking.");
                         standByAt = _clock.GetTimestamp();
+                        break;
+                    case RealtimeEvent.FunctionCall call when options.LocalTools.FirstOrDefault(t => t.Name == call.Name) is { } tool:
+                        // Answered here and now; handed over like Litos's answers, so it fits the conversation the same way.
+                        string output;
+                        try
+                        {
+                            output = tool.Run(call.Arguments);
+                        }
+                        catch (Exception ex)
+                        {
+                            output = $"That didn't work ({ex.GetType().Name}). Tell the driver it couldn't be saved.";
+                        }
+                        _log($"{tool.Name}: {output}");
+                        lock (inbox) results.Enqueue((call, "", output, TimeSpan.Zero, true));
                         break;
                     case RealtimeEvent.FunctionCall call:
                         // A tool this session doesn't have: answer so the model isn't left waiting.
@@ -680,8 +756,8 @@ public sealed class RealtimeDrive
             if (!results.IsEmpty && (client.SchedulesToolResults || pause) && results.TryDequeue(out var result))
             {
                 client.SendFunctionOutput(result.Call.CallId, result.Call.Name, result.Output);
-                _log("Litos's answer handed to the model" + (client.SchedulesToolResults ? "." : " in a pause."));
-                Stats = Stats with { LastLitosTime = result.Took };
+                _log((result.Local ? $"The {result.Call.Name} result" : "Litos's answer") + " handed to the model" + (client.SchedulesToolResults ? "." : " in a pause."));
+                if (!result.Local) Stats = Stats with { LastLitosTime = result.Took };
                 Changed?.Invoke();
                 // The reply that uses the answer is timed from here, so the figure is the model's time, not Litos's.
                 if (!callerSpeaking)
@@ -728,9 +804,11 @@ public sealed class RealtimeDrive
             // or a reply, and not while closing.
             if (!notices.IsEmpty && pause && standByAt is null && results.IsEmpty && resultSentAt is null && notices.TryDequeue(out var notice))
             {
-                client.SendNote(notice.IsFile ? notice.Text : $"Litos on the PC just sent this for the driver: \"{notice.Text}\" Tell the driver now, briefly.");
+                client.SendNote(notice.IsFile ? notice.Text
+                    : notice.IsReminder ? ReminderNote(notice.Text)
+                    : $"Litos on the PC just sent this for the driver: \"{notice.Text}\" Tell the driver now, briefly.");
                 lastActivity = _clock.GetTimestamp();
-                _log(notice.IsFile ? "Your file handed to the model." : "Litos's message handed to the model.");
+                _log(notice.IsFile ? "Your file handed to the model." : notice.IsReminder ? "The reminder handed to the model." : "Litos's message handed to the model.");
             }
 
             // "Stand by": the goodbye plays out, then the session closes and the wake word is listened for again.
@@ -745,7 +823,7 @@ public sealed class RealtimeDrive
             if (heldNoteDue is { } due && _clock.GetTimestamp() >= due && !callerSpeaking && !responseActive)
             {
                 heldNoteDue = null;
-                client.SendNote("Litos's answer from earlier arrived while you were standing by. Tell the driver now, briefly.");
+                client.SendNote("Something for the driver came while you were standing by (your instructions say what). Tell the driver now, briefly.");
             }
 
             if (_interruptRequested)

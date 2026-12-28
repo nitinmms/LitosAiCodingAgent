@@ -119,8 +119,23 @@ flagship phones, and small open models are slow there and poor at using tools.
   - In standby, a chime, then a conversation opens to say it (not during a phone call).
   - With no drive, a notification with sound, with Done and Snooze buttons.
   - A missed reminder is repeated at the next drive.
-- The open reminder questions (which repeats, standby behaviour, "next time I drive", vague times such as
-  "evening") are still to be answered.
+- **Decided 2026-12-28** (the open reminder questions):
+  - **Repeats:** once, daily, weekdays, or weekly on named days.
+  - **In standby during a drive:** a chime, then a conversation opens and says it. On a phone call, it waits until
+    the call ends.
+  - **Vague times:** morning 9:00, afternoon 14:00, evening 18:00, night 21:00, and a day with no time means 9:00.
+    Each is read back so the driver can correct it.
+  - **"Next time I drive":** said when the next drive starts.
+  - **The PC's lists:** from now on voice notes go only to the phone, paired or not. The PC's voice-notes files stay
+    on disk, untouched, and the PC no longer adds them to the drive-start profile. Copying them is step 5.
+- **Built (step 1, Android):**
+  - **Core:** `Tasks/PhoneLists.cs` (store), `Tasks/ReminderTime.cs` (date maths and the spoken time) and
+    `Tasks/PhoneTaskTools.cs` (the live model's `notes` and `remind`). Answered in `RealtimeDrive` as local tools,
+    offered paired or not.
+  - **Android:** `Platforms/Android/PhoneReminders.cs`, with one alarm for the soonest reminder.
+    - When it rings during a drive, the drive says it. Otherwise a notification with Done and Snooze 10 min.
+    - A notification that is left unanswered is said at the next drive.
+    - The alarm is set again after a reboot, an app update or a clock change.
 
 ### 4.4 Memory and history
 
@@ -475,6 +490,66 @@ Each step ends with a car check, as before.
      "make slides from this", "chart the March expenses", and a Hindi PDF that reads correctly.
 5. **The PC as an add-on (§4.8)**: `use_pc`, and the optional copy of lists, memory and history.
 6. **iPhone on MAUI (§4.9)**, if chosen.
+
+**Built, 2026-12-28 (Android; steps 1 to 4 and §4.10; tested on the PC, not yet on a phone or in the car).** The PC
+add-on (step 5) is set aside for now, as the user asked.
+
+- **New project `src/Litos.VoiceDrive.Agent`** (net10.0, in the solution; the Android app references it), with
+  `tests/Litos.VoiceDrive.Agent.Tests` (67 tests).
+- **Step 2, Litos in the app:**
+  - `Agent/PhoneLitos.cs`: the agent loop, sessions and compaction, the turn kinds, asks and the memory pass.
+    - An ask that runs past 75 s carries on, and its answer comes as a notice.
+    - Only one memory pass runs at a time.
+  - `Agent/PhoneJobs.cs` (up to 3 background jobs), `Agent/PhonePrompts.cs` and `Agent/ChatProviders.cs`.
+  - `Memory/` holds SQLite FTS5 plus the provider's embeddings, merged by reciprocal rank fusion.
+  - `History/` holds the lines of each journey and where each reader got to.
+  - `Tools/WebTools.cs` searches with Tavily, else Gemini's Google Search, else the OpenRouter web plugin.
+- **Wiring in the app (`DriveHost`):**
+  - Litos in the app answers `ask_litos`. A paired PC answers only when Litos has no key.
+  - The profile comes from the phone's memory.
+  - When a conversation closes (standby), and at drive end, the lines are saved and the memory pass runs. Passes that
+    were due when the app last stopped run when it starts.
+  - Job notices are said in the drive, or in the next one.
+  - The live model's wording now describes Litos in the app, not the PC.
+- **Step 3, reading files on the phone:**
+  - `Reading/DocumentText.cs` reads PDFs with PdfPig and Word, Excel and PowerPoint files with the Open XML SDK.
+  - `Reading/SharedFileReader.cs` uses the PC's prompts. Its model call has no tools, because the content may try to
+    give orders.
+  - `Reading/WebPageReader.cs` (AngleSharp) reads public addresses only.
+  - In `SharedFiles.ReadLocally`, files stay on the phone for 30 days with a readable `.md` copy.
+  - The `shared_files` tool lists a file, searches it (with [Page n] context) and reads it from a given line.
+- **Step 4, making files (`Making/`):**
+  - A block-based `DocumentSpec`. `PdfMaker` uses SkiaSharp's PDF backend with HarfBuzz shaping and Noto Sans and
+    Noto Sans Devanagari embedded; the Hindi conjuncts were checked by eye.
+  - `DocxMaker` (real styles, lists and tables), `XlsxMaker` (ClosedXML, numbers and live formulas, one sheet per
+    table) and `PptxMaker` (16:9, continued slides, speaker notes). The Open XML validator reports no errors on
+    Word or PowerPoint output.
+  - `ChartDrawer` draws bar, line and pie charts.
+  - Tools:
+    - `make_document`;
+    - `make_image`: charts, or a picture from the user's Gemini, OpenAI or OpenRouter key. Picture generation is not
+      yet checked against the real APIs;
+    - `run_script`: Jint, with no .NET access, limits of 20 s and 96 MB, and the helpers `readTable`, `readText`,
+      `files`, `makeDocument`, `makeChart` and `print`.
+  - Made files go to the Files screen and Download/Litos, with a "Litos made a file" notification.
+- **§4.10, keeping data across reinstalls:**
+  - Android Auto Backup is on (`Resources/xml/data_extraction_rules.xml`). It keeps settings, lists and reminders,
+    and Litos's memory, history and sessions. It never keeps keys or shared or made files.
+  - `Backup/PhoneBackup.cs` writes the Back up / Restore file. It is sealed with AES-256-GCM, using a key from
+    PBKDF2-SHA256 (310,000 rounds) and the user's passphrase, and holds keys, settings, lists, memory and history.
+  - Both are on the Settings screen, with Litos's model choice and the Anthropic, OpenAI and Tavily keys.
+- **Open questions settled with the recommendations:**
+  - 4: no heavy code;
+  - 5: jobs finish while the app is alive;
+  - 6: 30 days;
+  - 9: provider embeddings;
+  - 13: the SkiaSharp layout;
+  - 15: no Block Store, only the backup file.
+- **Not yet checked:**
+  - on a phone: Release trimming (`TrimMode partial`) with Jint, ClosedXML and Open XML; the SkiaSharp natives; and
+    SQLite with FTS5;
+  - each step's car exit check;
+  - Auto Backup restoring on a reinstall.
 
 ## 9. Platform check, Android and iPhone (2026-12-28)
 

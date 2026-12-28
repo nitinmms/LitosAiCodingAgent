@@ -1,9 +1,15 @@
 using Android.Content;
 using Android.OS;
+using Litos.VoiceDrive.Agent;
+using Litos.VoiceDrive.Agent.Backup;
+using Litos.VoiceDrive.Agent.Making;
+using Litos.VoiceDrive.Agent.Reading;
+using Litos.VoiceDrive.Agent.Tools;
 using Litos.VoiceDrive.Contracts;
 using Litos.VoiceDrive.Core.Drive;
 using Litos.VoiceDrive.Core.Link;
 using Litos.VoiceDrive.Core.Realtime;
+using Litos.VoiceDrive.Core.Tasks;
 using Litos.VoiceDrive.Core.WakeWord;
 
 namespace Litos.VoiceDrive;
@@ -46,6 +52,12 @@ public sealed class DriveHost
 
     /// <summary>Files the user shared from the phone to talk about (§13.9).</summary>
     public SharedFiles Shared { get; private set; } = null!;
+
+    /// <summary>Litos itself, in the app (docs/ReadMe_VoiceDrive_PhoneFirst.md §4.1): answers ask_litos, keeps memory, makes files.</summary>
+    public PhoneLitos Litos { get; private set; } = null!;
+
+    /// <summary>Where Litos's own data lives: memory, history, sessions and the files it made.</summary>
+    public static string LitosFolder => Path.Combine(FileSystem.AppDataDirectory, "litos");
 
     /// <summary>A screen to show once the app is on screen (the file notification asks for "files"); the layout navigates and clears it.</summary>
     public string? PendingPage { get; private set; }
@@ -97,11 +109,22 @@ public sealed class DriveHost
         _car.Changed += () => Changed?.Invoke();
         Files.Init(_ctx, Log.Write);
         Files.Changed += () => Changed?.Invoke();
-        Shared = new SharedFiles(Path.Combine(FileSystem.AppDataDirectory, "shared"), ShareHttp, SendShareAsync, ReadRepliesOnceAsync, Log.Write);
+        await LitosKeyStore.LoadAllAsync();
+        Litos = NewLitos();
+        var made = new MadeFiles(Path.Combine(LitosFolder, "made"), (file, _) => Task.FromResult(Files.AddMade(file.Path, file.Name)));
+        _making = new MakingContext(made, () => Shared.Files,
+            new ImageGenerator(LitosKeyStore.Get, () => Settings.LitosProvider.Length > 0 ? Settings.LitosProvider : null));
+        var reader = new SharedFileReader(Litos.AskPlainAsync, new WebPageReader());
+        Shared = new SharedFiles(Path.Combine(FileSystem.AppDataDirectory, "shared"), ShareHttp, SendShareAsync, ReadRepliesOnceAsync, Log.Write)
+        {
+            ReadLocally = reader.ReadAsync, // read here, on the phone, not sent to the PC
+        };
         Shared.Changed += () => Changed?.Invoke();
         Shared.Finished += OnShareFinished;
         Pairing = await PairingStore.LoadAsync();
         Shared.Load();
+        PhoneReminders.Arm(_ctx); // in case an alarm was lost (the app force-stopped)
+        _ = Task.Run(() => Litos.CatchUpMemoryAsync(null)); // passes that were due when the app last stopped
         Loaded = true;
         Log.Write($"--- app started. Android {Build.VERSION.Release}, {Build.Manufacturer} {Build.Model}. Paired: {Pairing is not null}.");
         Changed?.Invoke();
@@ -151,6 +174,15 @@ public sealed class DriveHost
     /// <summary>The steering-wheel button, the car's voice button, or Talk/Interrupt on screen.</summary>
     public void Press() => _live?.Press();
 
+    /// <summary>A reminder came due during a drive: the drive says it. False when no drive can say it (it is shown instead).</summary>
+    public bool Remind(string text)
+    {
+        if (_live is not { } live) return false;
+        Log.Write($"Reminder due: {text}");
+        live.Remind(text);
+        return true;
+    }
+
     /// <summary>
     /// One drive (docs/ReadMe_VoiceDrive_S2S.md): a live conversation with the chosen model (OpenRouter or Gemini), opened
     /// on the wake word and closed after a quiet minute or when the driver says "stand by". When paired, it asks Litos on the PC for tasks and facts,
@@ -177,7 +209,9 @@ public sealed class DriveHost
             if (TranscriptionModel(Settings) is { } model)
                 transcriber = new CallerTranscriber(ModelHttp, _ => LiveKeyStore.LoadAsync(RealtimeProvider.OpenRouter), Log.Write) { Model = model };
             _transcriber = transcriber;
-            string? profile = null; // what Litos remembers about the driver, once it has answered
+            string? profile = null; // what Litos on the PC remembers, when paired and Litos here has no key
+            var mine = await Litos.ProfileAsync(); // what Litos here remembers: a database read, no model call
+            var lists = PhoneReminders.Lists(_ctx);
             var live = new RealtimeDrive(io, () => new AndroidRealtimeAudio(24000, Log.Write),
                 o => RealtimeSessionBase.Create(o, new WebSocketTransport(), Log.Write),
                 (provider, _) => LiveKeyStore.LoadAsync(provider), LiveOptions, Log.Write)
@@ -185,11 +219,16 @@ public sealed class DriveHost
                 Ledger = ledger,
                 TranscribeCaller = transcriber is null ? null : (pcm, ct) => transcriber.TranscribeAsync(pcm, 24000, ct),
                 OwnTranscriptionOnly = Settings.LiveTranscriber != LiveTranscribers.Auto,
-                DriverProfile = () => profile,
+                // What Litos on the PC remembers, and the open items on the phone's lists.
+                DriverProfile = () => string.Join("\n", new[] { mine ?? profile, lists.OpenSummary() }.Where(p => !string.IsNullOrWhiteSpace(p))),
+                LocalTools = () => PhoneTaskTools.Create(lists),
                 SharedFiles = Shared.ConversationNote,
             };
+            var journey = ledger.JourneyId;
             live.Changed += () =>
             {
+                // A conversation closed (standby): what was said is saved, and Litos goes through it for memories.
+                if (State == RealtimeState.Active && live.State == RealtimeState.Standby) _ = PassAsync(journey, ledger);
                 State = live.State;
                 LiveStats = live.Stats;
                 LastProblem = live.LastProblem;
@@ -207,14 +246,18 @@ public sealed class DriveHost
             };
             _live = live;
             Files.Announce = live.Notify;
+            // Litos in the app answers ask_litos. Only with no key for it does a paired PC answer instead.
+            if (Litos.HasModel) live.AskLitos = (task, ct) => Litos.AskAsync(journey, task, ledger.Lines, ct);
             while (_noticesForNextDrive.TryDequeue(out var notice)) live.Notify(notice);
+            // Reminders for "next time I drive", and any that rang with no drive on and weren't answered.
+            foreach (var reminder in PhoneReminders.ForDrive(_ctx)) live.Remind(reminder);
             // Paired with the PC, now or later in the drive: the live model can hand requests to Litos (ask_litos, also its
             // fallback for facts), the conversation is saved there every minute, and files and notices come from it.
             void Attach(PhonePairing pairing)
             {
                 var next = new LiveLink(pairing, ledger, live, Files.Offer, Shared.OnUpload, text => profile = text, Log.Write);
                 var previous = Interlocked.Exchange(ref _link, next);
-                live.AskLitos = next.Litos.AskAsync;
+                if (!Litos.HasModel) live.AskLitos = next.Litos.AskAsync;
                 if (previous is not null) _ = previous.CloseAsync(); // paired again: the old queues are no longer read
                 if (live.State == RealtimeState.Active) Log.Write("Litos on the PC is available from the next wake.");
             }
@@ -225,8 +268,15 @@ public sealed class DriveHost
             calls = new CallWatcher(_ctx, live.CallStarted, live.CallEnded, Log.Write);
             calls.Start();
             Log.Write($"Live drive started ({Settings.LiveModel} on {LiveProviders.Name(Settings.Provider)}, "
-                + (_link is null ? "not paired: no Litos tools" : "Litos on the PC available") + $", quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
-            await live.RunAsync(stop.Token);
+                + (Litos.HasModel ? "Litos in the app" : _link is null ? "no key for Litos: no Litos tools" : "Litos on the PC") + $", quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
+            try
+            {
+                await live.RunAsync(stop.Token);
+            }
+            finally
+            {
+                _ = PassAsync(journey, ledger); // the drive's last conversation, for memory
+            }
         }
         catch (Exception ex)
         {
@@ -251,6 +301,118 @@ public sealed class DriveHost
                 + (s.EstimatedUsd is { } usd ? $", about ${usd:0.00}." : ", billed by tokens (see the provider's usage page).") : ""));
             _ctx.StopService(new Intent(_ctx, typeof(DriveService)));
             Changed?.Invoke();
+        }
+    }
+
+    MakingContext _making = null!;
+
+    PhoneLitos NewLitos() => new(new PhoneLitosOptions
+    {
+        DataFolder = LitosFolder,
+        Lists = PhoneReminders.Lists(_ctx),
+        Key = LitosKeyStore.Get,
+        Model = () => Settings.LitosProvider.Length > 0 ? new LitosModel(Settings.LitosProvider, Settings.LitosModel) : null,
+        MoreTools = LitosTools,
+        Notice = LitosNotice,
+        Log = Log.Write,
+    });
+
+    /// <summary>The model Litos uses now, for Settings: "Gemini: gemini-flash-latest", or why there is none.</summary>
+    public async Task<string> LitosModelLabelAsync()
+    {
+        try
+        {
+            return await Litos.ModelAsync(CancellationToken.None) is { } m ? $"{ChatProviders.Name(m.Provider)}: {m.Model}" : "None: Litos needs a key for one of these providers.";
+        }
+        catch (Exception ex)
+        {
+            return $"Couldn't check ({ex.Message}).";
+        }
+    }
+
+    /// <summary>The provider's current list of text models, for Settings' model choice.</summary>
+    public async Task<(IReadOnlyList<string> Models, string? Problem)> LitosModelsAsync(string provider)
+    {
+        if (LitosKeyStore.Get(provider) is not { } key) return ([], "No key.");
+        try
+        {
+            var models = await ChatProviders.Create(provider, key).ListModelsAsync(CancellationToken.None);
+            return ([.. models.Select(m => m.Id).Order(StringComparer.Ordinal)], null);
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"{ChatProviders.Name(provider)} model list failed: {ex.Message}");
+            return ([], ex.Message);
+        }
+    }
+
+    // ---------- the backup file (§4.10) ----------
+
+    /// <summary>Seals keys, settings, memory, history, lists and reminders into one file; the answer is its path, for sharing.</summary>
+    public string BackUp(string passphrase)
+    {
+        var entries = new Dictionary<string, byte[]>
+        {
+            ["keys.json"] = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(LitosKeyStore.All),
+            ["settings.json"] = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(Settings),
+            ["lists.json"] = System.Text.Encoding.UTF8.GetBytes(PhoneReminders.Lists(_ctx).Snapshot()),
+            ["memory.db"] = PhoneBackup.ReadDatabase(Path.Combine(LitosFolder, "memory.db")),
+            ["history.db"] = PhoneBackup.ReadDatabase(Path.Combine(LitosFolder, "history.db")),
+        };
+        var path = Path.Combine(FileSystem.CacheDirectory, $"Litos backup {DateTime.Now:yyyy-MM-dd}" + PhoneBackup.Extension);
+        File.WriteAllBytes(path, PhoneBackup.Seal(entries, passphrase));
+        Log.Write($"Backup made ({new FileInfo(path).Length:N0} bytes, {LitosKeyStore.All.Count} keys).");
+        return path;
+    }
+
+    /// <summary>Puts back everything in a backup file. Not during a drive: Litos is closed and opened again around it.</summary>
+    public async Task<string> RestoreAsync(byte[] file, string passphrase)
+    {
+        if (Driving) return "Stop the drive first.";
+        var entries = PhoneBackup.Open(file, passphrase); // a wrong passphrase stops here, before anything changes
+        if (entries.TryGetValue("keys.json", out var keys))
+            foreach (var (name, key) in System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(keys) ?? [])
+                if (LitosKeyStore.Names.Contains(name)) await LitosKeyStore.SaveAsync(name, key);
+        if (entries.TryGetValue("settings.json", out var settings) && System.Text.Json.JsonSerializer.Deserialize<VoiceSettings>(settings) is { } restored)
+            SaveSettings(restored);
+        if (entries.TryGetValue("lists.json", out var lists)) PhoneReminders.Lists(_ctx).Restore(System.Text.Encoding.UTF8.GetString(lists));
+        Litos.Dispose();
+        foreach (var db in new[] { "memory.db", "history.db" })
+            if (entries.TryGetValue(db, out var bytes) && bytes.Length > 0)
+            {
+                var path = Path.Combine(LitosFolder, db);
+                foreach (var extra in new[] { "-wal", "-shm", "-journal" }) File.Delete(path + extra);
+                File.WriteAllBytes(path, bytes);
+            }
+        Litos = NewLitos();
+        PhoneReminders.Arm(_ctx);
+        Log.Write("Backup restored.");
+        Changed?.Invoke();
+        var memories = await Litos.Memory.CountAsync();
+        return $"Restored: {LitosKeyStore.All.Count} keys, your settings, lists and reminders, and {memories} memories.";
+    }
+
+    /// <summary>The app's tools for Litos beyond its own: the shared files, and making files.</summary>
+    IReadOnlyList<global::Litos.Agent.Tools.ITool> LitosTools() => [new SharedFilesTool(() => Shared.Files), .. _making.Tools()];
+
+    /// <summary>A background job finished: the drive says it, or the next drive does.</summary>
+    void LitosNotice(string text)
+    {
+        if (_live is { } live) live.Notify(text);
+        else _noticesForNextDrive.Enqueue(text);
+    }
+
+    /// <summary>Saves the conversation so far to Litos's history and runs its memory pass, in the background.</summary>
+    async Task PassAsync(string journey, JourneyLedger ledger)
+    {
+        try
+        {
+            Litos.SaveLines(journey, ledger.Lines);
+            if (Litos.HasModel) await Litos.MemoryPassAsync(journey);
+        }
+        catch (Exception ex)
+        {
+            Log.Write($"Memory pass failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
 

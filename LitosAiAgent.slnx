@@ -30,6 +30,7 @@
     <Project Path="src/Litos.Tools/Litos.Tools.csproj" />
     <Project Path="src/Litos.Tools.Mcp/Litos.Tools.Mcp.csproj" />
     <Project Path="src/Litos.VoiceDrive.Cli/Litos.VoiceDrive.Cli.csproj" />
+    <Project Path="src/Litos.VoiceDrive.Agent/Litos.VoiceDrive.Agent.csproj" />
     <Project Path="src/Litos.VoiceDrive.Contracts/Litos.VoiceDrive.Contracts.csproj" />
     <Project Path="src/Litos.VoiceDrive.Core/Litos.VoiceDrive.Core.csproj" />
     <Project Path="src/Litos.VsCodeHost/Litos.VsCodeHost.csproj" />
@@ -57,6 +58,7 @@
     <Project Path="tests/Litos.SoftwareFactory.TestMcpServer/Litos.SoftwareFactory.TestMcpServer.csproj" />
     <Project Path="tests/Litos.Tools.Tests/Litos.Tools.Tests.csproj" />
     <Project Path="tests/Litos.Tools.Mcp.Tests/Litos.Tools.Mcp.Tests.csproj" />
+    <Project Path="tests/Litos.VoiceDrive.Agent.Tests/Litos.VoiceDrive.Agent.Tests.csproj" />
     <Project Path="tests/Litos.VoiceDrive.Core.Tests/Litos.VoiceDrive.Core.Tests.csproj" />
     <Project Path="tests/Litos.VsCodeHost.Tests/Litos.VsCodeHost.Tests.csproj" />
   </Folder>

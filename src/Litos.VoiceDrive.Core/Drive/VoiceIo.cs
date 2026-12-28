@@ -35,6 +35,9 @@ public enum DriveTone
 
     /// <summary>Stood by when the driver said so: nothing is heard until the wake word.</summary>
     Sleeping,
+
+    /// <summary>A reminder is due: a conversation opens to say it.</summary>
+    Reminder,
 }
 
 /// <summary>What the app tells the driver on its own behalf (the live model says it), in one place.</summary>

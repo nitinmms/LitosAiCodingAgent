@@ -11,7 +11,7 @@ namespace Litos.VoiceDrive.Core.Tests;
 /// The speech-to-speech car check (docs/ReadMe_VoiceDrive_S2S.md, M0): protocol, handshake, and the drive's wake →
 /// connect → talk → idle close cycle. Server events are shaped as the live OpenRouter/Fish probe of 2026-12-18 sent them.
 /// </summary>
-public sealed class RealtimeTests
+public sealed partial class RealtimeTests
 {
     // ---------- protocol ----------
 
@@ -229,16 +229,17 @@ public sealed class RealtimeTests
     [Theory]
     [InlineData(RealtimeProvider.Gemini)]
     [InlineData(RealtimeProvider.OpenRouter)]
-    public void Guidance_SaysWhatLitosCanDo_OrThatThePhoneIsNotPaired(RealtimeProvider provider)
+    public void Guidance_SaysWhatLitosCanDo_OrThatItNeedsAKey(RealtimeProvider provider)
     {
-        var paired = new RealtimeOptions { Provider = provider, AskLitos = true }.FullInstructions;
-        Assert.Contains("send files to the driver's phone", paired);
-        Assert.Contains("Never say you can't do or send something before asking Litos", paired);
-        Assert.DoesNotContain("needs to be paired", paired);
+        var withLitos = new RealtimeOptions { Provider = provider, AskLitos = true }.FullInstructions;
+        Assert.Contains("make documents, PDFs, spreadsheets, slides and pictures on the driver's phone", withLitos);
+        Assert.Contains("Never say you can't do or send something before asking Litos", withLitos);
+        Assert.DoesNotContain("key for Litos is needed", withLitos);
+        Assert.DoesNotContain("PC", withLitos);
 
-        var unpaired = new RealtimeOptions { Provider = provider }.FullInstructions;
-        Assert.Contains("needs to be paired", unpaired);
-        Assert.DoesNotContain("ask_litos", unpaired); // never told to call a tool it doesn't have
+        var without = new RealtimeOptions { Provider = provider }.FullInstructions;
+        Assert.Contains("key for Litos is needed in the app's Settings", without);
+        Assert.DoesNotContain("ask_litos", without); // never told to call a tool it doesn't have
     }
 
     [Fact]
@@ -1197,7 +1198,7 @@ public sealed class RealtimeTests
         public TestDrive(FakeServer server, TimeSpan? idle = null, string? key = "sk-test", RealtimeOptions? options = null,
             Func<RealtimeProvider, string?>? keyFor = null, Func<string, CancellationToken, Task<string>>? askLitos = null,
             JourneyLedger? ledger = null, Func<ReadOnlyMemory<byte>, CancellationToken, Task<string?>>? transcribe = null, bool quickTones = false,
-            Func<string?>? profile = null, Func<string?>? sharedFiles = null)
+            Func<string?>? profile = null, Func<string?>? sharedFiles = null, Func<IReadOnlyList<LocalTool>>? localTools = null)
         {
             options ??= new RealtimeOptions { IdleTimeout = idle ?? TimeSpan.FromMinutes(5), ConnectTimeout = TimeSpan.FromSeconds(5) };
             if (idle is { } i) options = options with { IdleTimeout = i };
@@ -1211,6 +1212,7 @@ public sealed class RealtimeTests
                 WorkingToneEvery = quickTones ? TimeSpan.FromMilliseconds(350) : TimeSpan.FromSeconds(5),
                 DriverProfile = profile,
                 SharedFiles = sharedFiles,
+                LocalTools = localTools,
             };
             Drive.Said += Said.Add;
             Drive.Heard += Heard.Add;

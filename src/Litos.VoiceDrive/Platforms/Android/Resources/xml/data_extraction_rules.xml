@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's own backup of the app (docs/ReadMe_VoiceDrive_PhoneFirst.md §4.10): restored when the app is installed
+     again on this phone or a new one signed in to the same Google account. Only what is listed here is kept:
+     settings, the lists and reminders, and Litos's memory, history and sessions (with their SQLite -wal files). Never the keys (SecureStorage is
+     tied to this phone's Keystore and couldn't be read on another, so it is left out) and never the shared and made
+     files, which are large (Android allows 25 MB) and made ones are in Downloads anyway. The passphrase-locked
+     backup file in Settings is what carries the keys. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="sharedpref" path="com.litos.voicedrive_preferences.xml" />
+        <include domain="file" path="lists/" />
+        <include domain="file" path="litos/" />
+        <exclude domain="file" path="litos/made/" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="sharedpref" path="com.litos.voicedrive_preferences.xml" />
+        <include domain="file" path="lists/" />
+        <include domain="file" path="litos/" />
+        <exclude domain="file" path="litos/made/" />
+    </device-transfer>
+</data-extraction-rules>

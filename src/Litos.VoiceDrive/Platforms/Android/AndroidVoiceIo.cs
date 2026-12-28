@@ -110,8 +110,9 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
         DriveTone.Thinking => Tone.PropAck,
         DriveTone.Unavailable => Tone.PropNack, // falling: something didn't work
         DriveTone.Sleeping => Tone.PropPrompt, // standing by until the wake word
+        DriveTone.Reminder => Tone.CdmaAlertAutoredialLite, // a reminder is due: a conversation opens to say it
         _ => Tone.PropBeep2,
-    }, tone switch { DriveTone.Unavailable => 400, DriveTone.Sleeping => 300, _ => 150 });
+    }, tone switch { DriveTone.Unavailable => 400, DriveTone.Sleeping => 300, DriveTone.Reminder => 700, _ => 150 });
 
     public void Dispose()
     {
