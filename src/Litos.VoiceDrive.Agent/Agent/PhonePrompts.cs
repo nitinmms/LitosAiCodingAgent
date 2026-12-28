@@ -30,6 +30,7 @@ public sealed class PhoneSystemPrompt(TurnKind kind, TimeProvider clock) : ISyst
         - Save lasting facts the driver tells you about themselves with memory_store (search first), and look in memory when a request depends on them.
         - When you make a file, it is saved on the phone and the driver is told; just say what you made.
         - For totals, sorting or anything over many rows of a shared spreadsheet or CSV, use run_script (readTable) instead of reading the rows yourself.
+        - To grill the driver (on a shared deck or document, a view of theirs, a plan, or a practice job interview), use prepare_grilling with what the request gives, then answer with what its result says, including that the assistant should call grill start.
         - You can't ask the driver anything back. If the request is ambiguous, pick the likeliest meaning and say what you assumed.
         - The assistant waits about a minute. For anything that will take longer (a long document, much searching), use start_background_job and answer that it has started and the driver will be told when it's ready.
         - Write in English unless the request is in another language. Write Hindi words in Devanagari script.

@@ -7,10 +7,13 @@ using Litos.Agent.Session;
 using Litos.Agent.Streaming;
 using Litos.Agent.Tools;
 using Litos.Persistence;
+using Litos.VoiceDrive.Agent.Grill;
 using Litos.VoiceDrive.Agent.History;
 using Litos.VoiceDrive.Agent.Memory;
+using Litos.VoiceDrive.Agent.Reading;
 using Litos.VoiceDrive.Agent.Tools;
 using Litos.VoiceDrive.Contracts;
+using SharedFile = Litos.VoiceDrive.Core.Link.SharedFile;
 using Litos.VoiceDrive.Core.Tasks;
 
 namespace Litos.VoiceDrive.Agent;
@@ -31,6 +34,12 @@ public sealed class PhoneLitosOptions
 
     /// <summary>The tools that come from elsewhere in the app (shared files, making files), made per turn.</summary>
     public Func<IReadOnlyList<ITool>> MoreTools { get; init; } = () => [];
+
+    /// <summary>The files the driver shared, for grilling on a deck or an interview's job description and CV.</summary>
+    public Func<IReadOnlyList<SharedFile>> SharedFiles { get; init; } = () => [];
+
+    /// <summary>A web search for preparing a grilling's evidence; null uses web_search with the user's keys. Tests give a fake.</summary>
+    public Func<string, CancellationToken, Task<string?>>? Search { get; init; }
 
     /// <summary>A line for the driver that belongs to no question: a background job ended. Any thread.</summary>
     public Action<string> Notice { get; init; } = _ => { };
@@ -75,7 +84,11 @@ public sealed class PhoneLitos : IDisposable
         Memory = new MemoryStore(Path.Combine(options.DataFolder, "memory.db"), new KeyedEmbedder(options.Key), options.Clock);
         History = new HistoryStore(Path.Combine(options.DataFolder, "history.db"));
         Jobs = new PhoneJobs(this, options.Notice, options.Log, options.Clock);
+        Grills = new GrillStore(Path.Combine(options.DataFolder, "grill"), options.Clock);
     }
+
+    /// <summary>The grillings (docs/voice-drive-grillme.md): prepared by Litos, asked by the live voice's grill tool.</summary>
+    public GrillStore Grills { get; }
 
     public MemoryStore Memory { get; }
     public HistoryStore History { get; }
@@ -110,8 +123,100 @@ public sealed class PhoneLitos : IDisposable
             tools.Add(new WebSearchTool(_o.Key, () => _o.Model() is { Provider: ChatProviders.OpenRouter, Model: { Length: > 0 } m } ? m : null));
         tools.Add(new ReadWebPageTool(new Reading.WebPageReader()));
         tools.AddRange(_o.MoreTools());
-        if (kind == TurnKind.LiveAsk) tools.AddRange(Jobs.Tools());
+        if (kind == TurnKind.LiveAsk)
+        {
+            tools.AddRange(Jobs.Tools());
+            tools.Add(new GrillPreparer(new GrillSources
+            {
+                Store = Grills,
+                Files = _o.SharedFiles,
+                Ask = AskPlainAsync,
+                Search = _o.Search ?? (WebSearchTool.Available(_o.Key) ? SearchAsync : null),
+                Memory = async (words, ct) => [.. (await Memory.SearchAsync(words, 6, ct)).Select(m => m.Content)],
+            }));
+        }
         return tools;
+    }
+
+    /// <summary>web_search's text, or null when it failed: preparing carries on without evidence.</summary>
+    async Task<string?> SearchAsync(string query, CancellationToken ct)
+    {
+        var search = new WebSearchTool(_o.Key, () => _o.Model() is { Provider: ChatProviders.OpenRouter, Model: { Length: > 0 } m } ? m : null);
+        var result = await search.InvokeAsync(System.Text.Json.JsonSerializer.SerializeToElement(new { query }), ct);
+        return result.IsError ? null : result.Text;
+    }
+
+    // ---------- grill me ----------
+
+    /// <summary>The most of a grilling's conversation, and of its deck, put in front of the feedback job.</summary>
+    public const int MaxGrillLinesChars = 40_000, MaxGrillDeckChars = 60_000;
+
+    /// <summary>The live voice's grill tool for a drive: <paramref name="position"/> is the journey and its last line so far.</summary>
+    public GrillTool NewGrillTool(Func<(string JourneyId, int LastSeq)> position, Action saveLines) =>
+        new(Grills, position, state =>
+        {
+            saveLines(); // the answers must be in history before the job reads them
+            return StartGrillFeedback(state);
+        });
+
+    /// <summary>The feedback job for an ended grilling (§4.4): the bank with verdicts, the answers between its marks, and the deck.</summary>
+    public bool StartGrillFeedback(GrillState state) =>
+        Jobs.Start($"{(state.Kind switch { GrillKind.Opinion => "argument map", GrillKind.Plan => "plan check", GrillKind.Interview => "interview feedback", _ => "feedback" })} on {state.Subject}",
+            GrillFeedbackText(state)) is not null;
+
+    internal string GrillFeedbackText(GrillState state)
+    {
+        var text = new StringBuilder();
+        text.AppendLine(GrillPrompts.Report(state)).AppendLine();
+        if (state.View is { Length: > 0 }) text.AppendLine((state.Kind == GrillKind.Plan ? "The plan, as they confirmed it: " : "Their view, as they confirmed it: ") + state.View);
+        if (state.Facts is { Length: > 0 }) text.AppendLine("Facts: " + state.Facts);
+        if (state.Audience.Length > 0) text.AppendLine("Questioner: " + state.Audience);
+        foreach (var note in state.Notes) text.AppendLine("Note: " + note);
+        if (state.RetryOf is not null) text.AppendLine("This was a retry round on questions answered weakly or partly before: say what got better.");
+        text.AppendLine().AppendLine("[The questions, with the live voice's verdict on each answer]");
+        foreach (var q in state.Questions)
+        {
+            text.Append($"{q.Id}. ({q.Kind}{(q.Slide is > 0 ? $", slide {q.Slide}" : "")}{(q.FactOrValue is { } fv ? $", {fv}" : "")}) {q.Question}");
+            text.Append($" | Strong answer covers: {q.GoodAnswer}");
+            if (q.EvidenceIds.Count > 0) text.Append($" | Evidence: {string.Join(", ", q.EvidenceIds)}");
+            text.AppendLine($" | Verdict: {q.Verdict ?? "not asked"}{(q.Said is { } said ? $" | They said, in brief: {said}" : "")}");
+        }
+        if (state.Evidence.Count > 0)
+        {
+            text.AppendLine().AppendLine("[Evidence found by web search]");
+            foreach (var e in state.Evidence) text.AppendLine($"{e.Id}. ({e.Side}) {e.Finding} — {e.Source}{(e.Year is { } y ? $", {y}" : "")}; {e.Strength}");
+        }
+        text.AppendLine().AppendLine(Untrusted.Wrap("the grilling's conversation in the car", GrillLines(state)));
+        if (state.Kind == GrillKind.Deck && _o.SharedFiles().FirstOrDefault(f => f.FileId == state.SharedFileId) is { } file && SharedFilesTool.TextOf(file) is { } deck)
+            text.AppendLine().AppendLine(Untrusted.Wrap(file.Name, deck.Length <= MaxGrillDeckChars ? deck : deck[..MaxGrillDeckChars]));
+        return text.ToString();
+    }
+
+    /// <summary>What was said during the grilling: only the lines between its start and end marks, newest kept within the budget.</summary>
+    internal string GrillLines(GrillState state)
+    {
+        var lines = new List<string>();
+        foreach (var range in state.Ranges)
+        {
+            // History keeps only what was transcribed: a gap in the line numbers is a turn that wasn't (§4.4).
+            var expected = range.FromSeq + 1;
+            foreach (var line in History.Lines(range.JourneyId, range.FromSeq))
+            {
+                if (range.ToSeq is { } to && line.Seq > to) break;
+                if (line.Seq > expected) lines.Add(line.Seq - expected == 1 ? "(A turn here was not recorded.)" : $"({line.Seq - expected} turns here were not recorded.)");
+                lines.Add(Said(line));
+                expected = line.Seq + 1;
+            }
+            if (range.ToSeq is { } end && end >= expected) lines.Add(end - expected == 0 ? "(A turn here was not recorded.)" : $"({end - expected + 1} turns here were not recorded.)");
+        }
+        var kept = new List<string>();
+        var used = 0;
+        for (var i = lines.Count - 1; i >= 0 && used + lines[i].Length <= MaxGrillLinesChars; i--)
+        {
+            kept.Insert(0, lines[i]);
+            used += lines[i].Length + 1;
+        }
+        return kept.Count == 0 ? "(Nothing was recorded: judge from the verdicts only.)" : string.Join("\n", kept);
     }
 
     // ---------- the live conversation ----------

@@ -2,6 +2,7 @@ using Android.Content;
 using Android.OS;
 using Litos.VoiceDrive.Agent;
 using Litos.VoiceDrive.Agent.Backup;
+using Litos.VoiceDrive.Agent.Grill;
 using Litos.VoiceDrive.Agent.Making;
 using Litos.VoiceDrive.Agent.Reading;
 using Litos.VoiceDrive.Agent.Tools;
@@ -212,6 +213,12 @@ public sealed class DriveHost
             string? profile = null; // what Litos on the PC remembers, when paired and Litos here has no key
             var mine = await Litos.ProfileAsync(); // what Litos here remembers: a database read, no model call
             var lists = PhoneReminders.Lists(_ctx);
+            var journey = ledger.JourneyId;
+            // Grill me (docs/voice-drive-grillme.md): the voice's grill tool, answered here at once; Litos prepares the questions.
+            var grill = Litos.HasModel
+                ? Litos.NewGrillTool(() => (journey, ledger.Lines is { Count: > 0 } said ? said[^1].Seq : -1), () => Litos.SaveLines(journey, ledger.Lines))
+                : null;
+            var grillStart = grill is null ? null : Litos.Grills.DriveStartLine(journey);
             var live = new RealtimeDrive(io, () => new AndroidRealtimeAudio(24000, Log.Write),
                 o => RealtimeSessionBase.Create(o, new WebSocketTransport(), Log.Write),
                 (provider, _) => LiveKeyStore.LoadAsync(provider), LiveOptions, Log.Write)
@@ -220,11 +227,10 @@ public sealed class DriveHost
                 TranscribeCaller = transcriber is null ? null : (pcm, ct) => transcriber.TranscribeAsync(pcm, 24000, ct),
                 OwnTranscriptionOnly = Settings.LiveTranscriber != LiveTranscribers.Auto,
                 // What Litos on the PC remembers, and the open items on the phone's lists.
-                DriverProfile = () => string.Join("\n", new[] { mine ?? profile, lists.OpenSummary() }.Where(p => !string.IsNullOrWhiteSpace(p))),
-                LocalTools = () => PhoneTaskTools.Create(lists),
+                DriverProfile = () => string.Join("\n", new[] { mine ?? profile, lists.OpenSummary(), grillStart }.Where(p => !string.IsNullOrWhiteSpace(p))),
+                LocalTools = () => grill is null ? PhoneTaskTools.Create(lists) : [.. PhoneTaskTools.Create(lists), grill.Tool()],
                 SharedFiles = Shared.ConversationNote,
             };
-            var journey = ledger.JourneyId;
             live.Changed += () =>
             {
                 // A conversation closed (standby): what was said is saved, and Litos goes through it for memories.
@@ -265,7 +271,20 @@ public sealed class DriveHost
             _attachLitos = Attach;
             buttons = new MediaButtons(_ctx, live.Press, Log.Write);
             buttons.Start();
-            calls = new CallWatcher(_ctx, live.CallStarted, live.CallEnded, Log.Write);
+            var grillPausedForCall = false;
+            calls = new CallWatcher(_ctx,
+                () =>
+                {
+                    grillPausedForCall = grill?.PauseForCall() == true; // a grilling pauses by itself for a call (grill me §7)
+                    live.CallStarted();
+                },
+                () =>
+                {
+                    live.CallEnded();
+                    if (grillPausedForCall) live.Notify("The grilling was paused for the phone call. Offer once to carry on with it (grill resume).");
+                    grillPausedForCall = false;
+                },
+                Log.Write);
             calls.Start();
             Log.Write($"Live drive started ({Settings.LiveModel} on {LiveProviders.Name(Settings.Provider)}, "
                 + (Litos.HasModel ? "Litos in the app" : _link is null ? "no key for Litos: no Litos tools" : "Litos on the PC") + $", quiet close after {Settings.LiveIdleSeconds} s, turn-taking {Settings.LiveEagerness}).");
@@ -313,6 +332,7 @@ public sealed class DriveHost
         Key = LitosKeyStore.Get,
         Model = () => Settings.LitosProvider.Length > 0 ? new LitosModel(Settings.LitosProvider, Settings.LitosModel) : null,
         MoreTools = LitosTools,
+        SharedFiles = () => Shared?.Files ?? [],
         Notice = LitosNotice,
         Log = Log.Write,
     });
@@ -359,6 +379,9 @@ public sealed class DriveHost
             ["memory.db"] = PhoneBackup.ReadDatabase(Path.Combine(LitosFolder, "memory.db")),
             ["history.db"] = PhoneBackup.ReadDatabase(Path.Combine(LitosFolder, "history.db")),
         };
+        var grills = Path.Combine(LitosFolder, "grill");
+        if (Directory.Exists(grills))
+            foreach (var file in Directory.EnumerateFiles(grills, "*.json")) entries["grill/" + Path.GetFileName(file)] = File.ReadAllBytes(file);
         var path = Path.Combine(FileSystem.CacheDirectory, $"Litos backup {DateTime.Now:yyyy-MM-dd}" + PhoneBackup.Extension);
         File.WriteAllBytes(path, PhoneBackup.Seal(entries, passphrase));
         Log.Write($"Backup made ({new FileInfo(path).Length:N0} bytes, {LitosKeyStore.All.Count} keys).");
@@ -384,6 +407,11 @@ public sealed class DriveHost
                 foreach (var extra in new[] { "-wal", "-shm", "-journal" }) File.Delete(path + extra);
                 File.WriteAllBytes(path, bytes);
             }
+        foreach (var (name, bytes) in entries.Where(e => e.Key.StartsWith("grill/", StringComparison.Ordinal)))
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(LitosFolder, "grill")).FullName;
+            File.WriteAllBytes(Path.Combine(folder, Path.GetFileName(name)), bytes);
+        }
         Litos = NewLitos();
         PhoneReminders.Arm(_ctx);
         Log.Write("Backup restored.");
