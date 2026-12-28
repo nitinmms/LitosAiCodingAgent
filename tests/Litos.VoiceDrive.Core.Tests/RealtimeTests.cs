@@ -226,6 +226,15 @@ public sealed partial class RealtimeTests
         Assert.Contains("aren't sure of a fact", instructions);
     }
 
+    [Fact]
+    public void Guidance_WithGoogleSearch_SearchesItselfRatherThanAskingLitos()
+    {
+        var options = new RealtimeOptions { Provider = RealtimeProvider.Gemini, AskLitos = true, GoogleSearch = true };
+        Assert.Contains("check with Google Search yourself before answering: don't hand a question you can search to ask_litos", options.FullInstructions);
+        Assert.DoesNotContain("search the web", options.FullInstructions); // Litos isn't offered as the way to search
+        Assert.DoesNotContain("search the web", JsonDocument.Parse(GeminiLiveTranslator.Setup(options)).RootElement.GetRawText());
+    }
+
     [Theory]
     [InlineData(RealtimeProvider.Gemini)]
     [InlineData(RealtimeProvider.OpenRouter)]
@@ -296,11 +305,11 @@ public sealed partial class RealtimeTests
                 Assert.DoesNotContain("Google Search", instructions);
                 break;
             case "search-then-litos":
-                Assert.Contains("check with Google Search before answering", instructions);
+                Assert.Contains("check with Google Search yourself before answering", instructions);
                 Assert.Contains("If Google Search doesn't give a clear answer, call ask_litos instead of guessing.", instructions);
                 break;
             case "search":
-                Assert.Contains("check with Google Search before answering", instructions);
+                Assert.Contains("check with Google Search yourself before answering", instructions);
                 Assert.Contains("say you aren't sure instead of guessing", instructions);
                 Assert.DoesNotContain("ask_litos", instructions);
                 break;

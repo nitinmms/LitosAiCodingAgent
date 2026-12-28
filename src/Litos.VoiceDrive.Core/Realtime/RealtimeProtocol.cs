@@ -102,16 +102,16 @@ public static class RealtimeTools
 
     const string AskLitosDescription =
         "Hand a request to Litos, the user's AI agent in this app on their phone, which can act: make documents, PDFs, Word, "
-        + "Excel and PowerPoint files and pictures (saved to the phone), read and search the files the driver shared, search the web, "
+        + "Excel and PowerPoint files and pictures (saved to the phone), read and search the files the driver shared, "
         + "work out sums over a spreadsheet, remember things about the driver, recall earlier drives, and check facts you couldn't "
-        + "confirm. Returns its answer as text.";
+        + "confirm yourself. Returns its answer as text.";
 
     const string TaskDescription = "The full request in plain words, with any names, dates or details the driver gave, and the kind of file wanted if any.";
 
     const string AskLitosGuidance =
         "You are the voice; Litos, the agent in this app, does the work, and ask_litos is how you reach it. Through it you "
         + "can make documents, PDFs, spreadsheets, slides and pictures on the driver's phone, search and read the files they "
-        + "shared, search the web, and recall earlier drives and what the driver told you before. When the "
+        + "shared, and recall earlier drives and what the driver told you before. When the "
         + "driver asks for any of these, call ask_litos at once; they don't have to mention a tool. Never say you can't do or send something before asking "
         + "Litos: if it can't be done, its answer will say so. \"Litos\", \"the Litos agent\" and \"the Litos tool\" all mean "
         + "ask_litos. If you say you'll ask Litos, call ask_litos in that same turn, and call it again when the driver changes "
@@ -129,7 +129,8 @@ public static class RealtimeTools
             return "If you don't know something current or aren't sure of a fact, say so instead of guessing. " + NotConnectedGuidance + " "
                 + (local.Length > 0 ? local + " " : "") + StandByGuidance;
         var lines = new List<string>();
-        if (search) lines.Add("For facts, dates, names, numbers and anything current, check with Google Search before answering.");
+        if (search) lines.Add("For facts, dates, names, numbers and anything current, check with Google Search yourself before answering"
+            + (options.AskLitos ? ": don't hand a question you can search to ask_litos." : "."));
         if (options.AskLitos)
         {
             lines.Add(AskLitosGuidance);
