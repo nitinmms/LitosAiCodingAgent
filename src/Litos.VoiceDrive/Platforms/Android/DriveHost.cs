@@ -126,6 +126,7 @@ public sealed class DriveHost
         Shared.Load();
         PhoneReminders.Arm(_ctx); // in case an alarm was lost (the app force-stopped)
         _ = Task.Run(() => Litos.CatchUpMemoryAsync(null)); // passes that were due when the app last stopped
+        _ = Task.Run(() => Litos.Journal.EmbedMissingAsync()); // journal entries saved with no signal or no key: searchable by meaning once there is
         Loaded = true;
         Log.Write($"--- app started. Android {Build.VERSION.Release}, {Build.Manufacturer} {Build.Model}. Paired: {Pairing is not null}.");
         Changed?.Invoke();
@@ -219,6 +220,8 @@ public sealed class DriveHost
                 ? Litos.NewGrillTool(() => (journey, ledger.Lines is { Count: > 0 } said ? said[^1].Seq : -1), () => Litos.SaveLines(journey, ledger.Lines))
                 : null;
             var grillStart = grill is null ? null : Litos.Grills.DriveStartLine(journey);
+            // The journal (docs/voice-drive-journal.md): the voice's journal tool, answered here at once, with or without a Litos key.
+            var journal = Litos.NewJournalTool(() => (journey, ledger.Lines is { Count: > 0 } heard ? heard[^1].Seq : -1));
             var live = new RealtimeDrive(io, () => new AndroidRealtimeAudio(24000, Log.Write),
                 o => RealtimeSessionBase.Create(o, new WebSocketTransport(), Log.Write),
                 (provider, _) => LiveKeyStore.LoadAsync(provider), LiveOptions, Log.Write)
@@ -228,7 +231,7 @@ public sealed class DriveHost
                 OwnTranscriptionOnly = Settings.LiveTranscriber != LiveTranscribers.Auto,
                 // What Litos on the PC remembers, and the open items on the phone's lists.
                 DriverProfile = () => string.Join("\n", new[] { mine ?? profile, lists.OpenSummary(), grillStart }.Where(p => !string.IsNullOrWhiteSpace(p))),
-                LocalTools = () => grill is null ? PhoneTaskTools.Create(lists) : [.. PhoneTaskTools.Create(lists), grill.Tool()],
+                LocalTools = () => grill is null ? [.. PhoneTaskTools.Create(lists), journal.Tool()] : [.. PhoneTaskTools.Create(lists), journal.Tool(), grill.Tool()],
                 SharedFiles = Shared.ConversationNote,
             };
             live.Changed += () =>
@@ -282,6 +285,7 @@ public sealed class DriveHost
                 {
                     live.CallEnded();
                     if (grillPausedForCall) live.Notify("The grilling was paused for the phone call. Offer once to carry on with it (grill resume).");
+                    else if (journal.SessionOpen) live.Notify("A journal session was under way before the phone call, not saved yet. Offer once to carry on with it.");
                     grillPausedForCall = false;
                 },
                 Log.Write);
@@ -368,7 +372,7 @@ public sealed class DriveHost
 
     // ---------- the backup file (§4.10) ----------
 
-    /// <summary>Seals keys, settings, memory, history, lists and reminders into one file; the answer is its path, for sharing.</summary>
+    /// <summary>Seals keys, settings, memory, history, the journal, lists and reminders into one file; the answer is its path, for sharing.</summary>
     public string BackUp(string passphrase)
     {
         var entries = new Dictionary<string, byte[]>
@@ -378,6 +382,7 @@ public sealed class DriveHost
             ["lists.json"] = System.Text.Encoding.UTF8.GetBytes(PhoneReminders.Lists(_ctx).Snapshot()),
             ["memory.db"] = PhoneBackup.ReadDatabase(Path.Combine(LitosFolder, "memory.db")),
             ["history.db"] = PhoneBackup.ReadDatabase(Path.Combine(LitosFolder, "history.db")),
+            ["journal.db"] = PhoneBackup.ReadDatabase(Path.Combine(LitosFolder, "journal.db")),
         };
         var grills = Path.Combine(LitosFolder, "grill");
         if (Directory.Exists(grills))
@@ -400,7 +405,7 @@ public sealed class DriveHost
             SaveSettings(restored);
         if (entries.TryGetValue("lists.json", out var lists)) PhoneReminders.Lists(_ctx).Restore(System.Text.Encoding.UTF8.GetString(lists));
         Litos.Dispose();
-        foreach (var db in new[] { "memory.db", "history.db" })
+        foreach (var db in new[] { "memory.db", "history.db", "journal.db" })
             if (entries.TryGetValue(db, out var bytes) && bytes.Length > 0)
             {
                 var path = Path.Combine(LitosFolder, db);
@@ -417,7 +422,8 @@ public sealed class DriveHost
         Log.Write("Backup restored.");
         Changed?.Invoke();
         var memories = await Litos.Memory.CountAsync();
-        return $"Restored: {LitosKeyStore.All.Count} keys, your settings, lists and reminders, and {memories} memories.";
+        _ = Task.Run(() => Litos.Journal.EmbedMissingAsync());
+        return $"Restored: {LitosKeyStore.All.Count} keys, your settings, lists and reminders, {memories} memories and {Litos.Journal.Count()} journal entries.";
     }
 
     /// <summary>The app's tools for Litos beyond its own: the shared files, and making files.</summary>

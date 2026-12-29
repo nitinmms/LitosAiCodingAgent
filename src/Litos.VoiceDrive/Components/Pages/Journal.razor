@@ -1,0 +1,245 @@
+@page "/journal"
+@implements IDisposable
+@using Litos.VoiceDrive.Agent.Journal
+@using Litos.VoiceDrive.Agent.Making
+
+@* The journal (docs/voice-drive-journal.md §4.5): spoken in the car, read, typed, edited and shared here. Not locked (decision 5). *@
+
+<div class="top">
+    <div style="display:flex;align-items:center;gap:8px">
+        <a class="icon" href="" aria-label="Back">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </a>
+        <h1>Journal</h1>
+    </div>
+</div>
+
+@if (!DriveHost.Instance.Loaded)
+{
+    <div class="hero"><div class="s">Loading…</div></div>
+}
+else
+{
+    <section class="sec">
+        <h2>Write</h2>
+        <div class="row col">
+            <textarea class="field" aria-label="New entry" placeholder="Or say “Journal: …” while you drive, or “Let's journal”." @bind="_newText" @bind:event="oninput"></textarea>
+            <div class="rowbtns">
+                <select aria-label="Kind" @bind="_newKind">
+                    <option value="@JournalKind.Diary">Diary</option>
+                    <option value="@JournalKind.Work">Work log</option>
+                    <option value="@JournalKind.Both">Diary and work</option>
+                </select>
+                <button class="small" disabled="@string.IsNullOrWhiteSpace(_newText)" @onclick="Add">Save</button>
+            </div>
+        </div>
+    </section>
+
+    @if (_all.Count > 0)
+    {
+        <section class="sec">
+            <h2>Share</h2>
+            <div class="row col">
+                <div class="rowbtns">
+                    <select aria-label="Which entries" @bind="_range">
+                        <option value="1">Today</option>
+                        <option value="7">Last 7 days</option>
+                        <option value="30">Last 30 days</option>
+                        <option value="0">Everything</option>
+                    </select>
+                    <button class="small" disabled="@_sharing" @onclick="() => ShareAsync(DocFormat.Pdf)">PDF</button>
+                    <button class="small" disabled="@_sharing" @onclick="() => ShareAsync(DocFormat.Docx)">Word</button>
+                </div>
+            </div>
+            <div class="row col">
+                <input class="field" type="search" aria-label="Search the journal" placeholder="Search by words" @bind="_search" @bind:event="oninput" />
+            </div>
+        </section>
+    }
+
+    @if (_problem is not null)
+    {
+        <div class="warn">@_problem</div>
+    }
+
+    @if (_all.Count == 0)
+    {
+        <div class="hero">
+            <div class="t">Nothing in your journal yet</div>
+            <div class="s">While you drive, say “Journal: …” to note something, or “Let's journal” for three short questions about your day. Entries are kept on this phone only.</div>
+        </div>
+    }
+    else if (Shown.Count == 0)
+    {
+        <div class="hero"><div class="s">No entries contain those words.</div></div>
+    }
+    else
+    {
+        @foreach (var day in Shown.GroupBy(e => e.Day))
+        {
+            <section class="sec">
+                <h2>@JournalDates.Long(day.Key)</h2>
+                @foreach (var entry in day)
+                {
+                    <div class="row col">
+                        <div class="tag">@JournalDates.Time(entry.At, Store.Zone) · @JournalExport.Label(entry.Kind)</div>
+                        @if (_editing == entry.Id)
+                        {
+                            <textarea class="field" aria-label="Entry" @bind="_editText" @bind:event="oninput"></textarea>
+                            <div class="rowbtns">
+                                <select aria-label="Kind" @bind="_editKind">
+                                    <option value="@JournalKind.Diary">Diary</option>
+                                    <option value="@JournalKind.Work">Work log</option>
+                                    <option value="@JournalKind.Both">Diary and work</option>
+                                </select>
+                                <button class="small" disabled="@string.IsNullOrWhiteSpace(_editText)" @onclick="SaveEdit">Save</button>
+                                <button class="small" @onclick="() => _editing = null">Cancel</button>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="entry">@entry.Text</div>
+                            <div class="rowbtns">
+                                @if (_confirmDelete == entry.Id)
+                                {
+                                    <button class="small danger" @onclick="() => Delete(entry.Id)">Delete for good</button>
+                                    <button class="small" @onclick="() => _confirmDelete = null">Keep</button>
+                                }
+                                else
+                                {
+                                    <button class="small" @onclick="() => StartEdit(entry)">Edit</button>
+                                    <button class="small danger" @onclick="() => _confirmDelete = entry.Id">Delete</button>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </section>
+        }
+    }
+}
+
+@code {
+    static JournalStore Store => DriveHost.Instance.Litos.Journal;
+
+    JournalStore? _watched;
+    IReadOnlyList<JournalEntry> _all = [];
+    string _newText = "", _newKind = JournalKind.Diary;
+    string _search = "";
+    string _range = "7";
+    long? _editing, _confirmDelete;
+    string _editText = "", _editKind = JournalKind.Diary;
+    bool _sharing;
+    string? _problem;
+
+    /// <summary>The entries on screen: all of them, or those containing the search words (on the phone, no network).</summary>
+    IReadOnlyList<JournalEntry> Shown => string.IsNullOrWhiteSpace(_search)
+        ? _all
+        : [.. Store.Find(_search, 100).OrderByDescending(e => e.At).ThenByDescending(e => e.Id)];
+
+    protected override void OnInitialized()
+    {
+        DriveHost.Instance.Changed += Refresh; // Litos (and its journal) is opened again after a restore
+        Refresh();
+    }
+
+    void Refresh() => InvokeAsync(() =>
+    {
+        if (DriveHost.Instance.Loaded)
+        {
+            var store = Store;
+            if (!ReferenceEquals(store, _watched))
+            {
+                if (_watched is not null) _watched.Changed -= Refresh;
+                store.Changed += Refresh; // an entry spoken in the car shows up here at once
+                _watched = store;
+            }
+            _all = store.Recent(1000);
+        }
+        StateHasChanged();
+    });
+
+    void Add()
+    {
+        _problem = null;
+        try
+        {
+            Store.Add(_newText, _newKind); // typed text is kept as typed
+            _newText = "";
+        }
+        catch (Exception ex)
+        {
+            _problem = "That couldn't be saved: " + ex.Message;
+        }
+    }
+
+    void StartEdit(JournalEntry entry)
+    {
+        _confirmDelete = null;
+        _editing = entry.Id;
+        _editText = entry.Text;
+        _editKind = entry.Kind;
+    }
+
+    void SaveEdit()
+    {
+        _problem = null;
+        try
+        {
+            if (_editing is { } id) Store.Edit(id, _editText, _editKind);
+            _editing = null;
+        }
+        catch (Exception ex)
+        {
+            _problem = "That couldn't be saved: " + ex.Message;
+        }
+    }
+
+    void Delete(long id)
+    {
+        _confirmDelete = null;
+        Store.Delete(id);
+    }
+
+    async Task ShareAsync(DocFormat format)
+    {
+        _problem = null;
+        _sharing = true;
+        try
+        {
+            var days = int.Parse(_range, System.Globalization.CultureInfo.InvariantCulture);
+            var today = Store.Today;
+            var entries = days == 0 ? Store.Between(DateOnly.MinValue, DateOnly.MaxValue, null, 5000) : Store.Between(today.AddDays(1 - days), today, null, 5000);
+            if (entries.Count == 0)
+            {
+                _problem = "No entries in that time.";
+                return;
+            }
+            var spec = JournalExport.Spec(entries, format, Store.Zone);
+            var folder = Directory.CreateDirectory(Path.Combine(FileSystem.CacheDirectory, "journal")).FullName;
+            foreach (var old in Directory.EnumerateFiles(folder)) File.Delete(old); // only the one being shared is kept
+            var path = Path.Combine(folder, MadeFiles.CleanName(spec.FileName) + DocumentSpec.Extension(format));
+            await Task.Run(() =>
+            {
+                using var stream = File.Create(path);
+                JournalExport.Write(spec, stream);
+            });
+            var type = format == DocFormat.Pdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            await Share.Default.RequestAsync(new ShareFileRequest(spec.Title ?? "Journal", new ShareFile(path, type)));
+        }
+        catch (Exception ex)
+        {
+            _problem = "It couldn't be shared: " + ex.Message;
+        }
+        finally
+        {
+            _sharing = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        DriveHost.Instance.Changed -= Refresh;
+        if (_watched is not null) _watched.Changed -= Refresh;
+    }
+}
