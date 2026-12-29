@@ -1199,6 +1199,38 @@ public sealed partial class RealtimeTests
 
     // ---------- fakes ----------
 
+    // ---------- the drive-start briefing (docs/voice-drive-briefing.md §4.4) ----------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABriefing_WhileStandingBy_OpensAConversationWithoutTheWakeWord(bool gemini)
+    {
+        var server = new FakeServer { Gemini = gemini };
+        await using var drive = new TestDrive(server, options: gemini ? Gemini() : null).Start();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Standby, "standing by");
+
+        drive.Drive.Brief("The drive has just started. Ask once whether they'd like their rundown for today.\n- A reminder today at 11 am: call the bank.");
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "opened by itself"); // no wake word said
+        var setup = server.SentMessages.First(m => m.Contains(gemini ? "\"setup\"" : "session.update"));
+        Assert.Contains("call the bank", setup);
+        await Wait.Until(() => server.SentMessages.Any(m => m.Contains("Tell the driver now")), "the model speaks first", 4000);
+    }
+
+    [Fact]
+    public async Task ABriefing_WhileTalking_IsHandedOverInAPause_AsItsOwnInstructions()
+    {
+        var server = new FakeServer();
+        await using var drive = new TestDrive(server).Start();
+        drive.Io.SayWakeWord();
+        await Wait.Until(() => drive.Drive.State == RealtimeState.Active, "active");
+
+        drive.Drive.Brief("Tell the driver what's new since their last rundown today.\n- A reminder today at 5 pm: pick up the cake.");
+        await Wait.Until(() => server.SentMessages.Any(m => m.Contains("pick up the cake")), "handed over", 4000);
+        Assert.DoesNotContain(server.SentMessages, m => m.Contains("pick up the cake") && m.Contains("Litos on the PC")); // not dressed as a message from Litos
+        Assert.Single(server.SentMessages, m => m.Contains("pick up the cake"));
+    }
+
     sealed class TestDrive : IAsyncDisposable
     {
         readonly CancellationTokenSource _stop = new();
@@ -1207,7 +1239,8 @@ public sealed partial class RealtimeTests
         public TestDrive(FakeServer server, TimeSpan? idle = null, string? key = "sk-test", RealtimeOptions? options = null,
             Func<RealtimeProvider, string?>? keyFor = null, Func<string, CancellationToken, Task<string>>? askLitos = null,
             JourneyLedger? ledger = null, Func<ReadOnlyMemory<byte>, CancellationToken, Task<string?>>? transcribe = null, bool quickTones = false,
-            Func<string?>? profile = null, Func<string?>? sharedFiles = null, Func<IReadOnlyList<LocalTool>>? localTools = null)
+            Func<string?>? profile = null, Func<string?>? sharedFiles = null, Func<IReadOnlyList<LocalTool>>? localTools = null,
+            Func<string?>? listening = null, Func<(TimeSpan Quiet, TimeSpan NothingSaid)?>? quiet = null)
         {
             options ??= new RealtimeOptions { IdleTimeout = idle ?? TimeSpan.FromMinutes(5), ConnectTimeout = TimeSpan.FromSeconds(5) };
             if (idle is { } i) options = options with { IdleTimeout = i };
@@ -1222,6 +1255,8 @@ public sealed partial class RealtimeTests
                 DriverProfile = profile,
                 SharedFiles = sharedFiles,
                 LocalTools = localTools,
+                Listening = listening,
+                ListeningQuiet = quiet,
             };
             Drive.Said += Said.Add;
             Drive.Heard += Heard.Add;

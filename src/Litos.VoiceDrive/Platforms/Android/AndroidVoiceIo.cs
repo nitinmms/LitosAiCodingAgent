@@ -1,5 +1,6 @@
 using Android.Content;
 using Android.Media;
+using Litos.VoiceDrive.Agent.Listening;
 using Litos.VoiceDrive.Core.Drive;
 using Litos.VoiceDrive.Core.WakeWord;
 
@@ -13,56 +14,49 @@ sealed class AndroidVoiceIo : IVoiceIo, IDisposable
 {
     readonly AudioManager _audio;
     readonly WakeWordDetector _detector;
-    readonly CarWatcher _car;
     readonly Func<VoiceSettings> _settings;
+    readonly ListeningController _listening;
     readonly Action<string> _log;
     readonly ToneGenerator _tones = new(Android.Media.Stream.VoiceCall, 70);
     bool _carOn;
 
-    public AndroidVoiceIo(Context ctx, WakeWordDetector detector, CarWatcher car, Func<VoiceSettings> settings, Action<string> log)
+    public AndroidVoiceIo(Context ctx, WakeWordDetector detector, Func<VoiceSettings> settings, ListeningController listening, Action<string> log)
     {
         _audio = (AudioManager)ctx.GetSystemService(Context.AudioService)!;
         _detector = detector;
-        _car = car;
         _settings = settings;
+        _listening = listening;
         _log = log;
     }
 
     // ---------- waiting for the wake word ----------
 
+    /// <summary>While a podcast or show is on, speech from the car's speakers hides the wake word, so less of it is enough.</summary>
+    float Threshold() => _listening.Playing ? Math.Min(_settings().WakeThreshold, ListeningController.WakeThreshold) : _settings().WakeThreshold;
+
+    void Maybe(float score)
+    {
+        if (score >= ListeningController.MaybeThreshold) _listening.MaybeHeard();
+    }
+
     public async Task WaitForWakeWordAsync(CancellationToken ct)
     {
-        while (true)
+        // Never tied to the car: it listens wherever the phone is, for as long as the drive runs.
+        var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listener = new WakeListener(_detector, Threshold, Maybe, _settings().ListenEchoCancelling && _listening.Wanted, _log);
+        using var stop = ct.Register(() =>
         {
-            var onlyInCar = _settings().OnlyInCar;
-            if (onlyInCar && !_car.Connected)
-            {
-                _log("Waiting for the car to connect before listening.");
-                await _car.WaitConnectedAsync(ct);
-                _log($"Car connected: {_car.CarName}.");
-            }
-
-            var heard = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var listener = new WakeListener(_detector, _settings().WakeThreshold, _log);
-            using var stop = ct.Register(() =>
-            {
-                listener.Stop();
-                heard.TrySetCanceled(ct);
-            });
-            listener.Start(_ => heard.TrySetResult(), ex => heard.TrySetException(ex));
-
-            using var carGone = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var disconnected = onlyInCar ? _car.WaitDisconnectedAsync(carGone.Token) : Task.Delay(Timeout.Infinite, carGone.Token);
-            var first = await Task.WhenAny(heard.Task, disconnected);
-            carGone.Cancel();
             listener.Stop();
-            if (first == heard.Task)
-            {
-                await heard.Task;
-                return;
-            }
-            ct.ThrowIfCancellationRequested();
-            _log("Car disconnected: stopped listening for the wake word.");
+            heard.TrySetCanceled(ct);
+        });
+        listener.Start(_ => heard.TrySetResult(), ex => heard.TrySetException(ex));
+        try
+        {
+            await heard.Task;
+        }
+        finally
+        {
+            listener.Stop();
         }
     }
 

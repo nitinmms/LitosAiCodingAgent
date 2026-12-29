@@ -1,6 +1,10 @@
 ﻿<ContentPage xmlns:local="clr-namespace:Litos.VoiceDrive"
              xmlns:components="clr-namespace:Litos.VoiceDrive.Components"
-             x:Class="Litos.VoiceDrive.MainPage">
+             x:Class="Litos.VoiceDrive.MainPage"
+             BackgroundColor="#0B0E13"
+             SafeAreaEdges="Container">
+
+    <!-- Container: Android draws apps edge to edge, and the end of every screen would sit behind its navigation bar, out of reach of scrolling. -->
 
     <BlazorWebView x:Name="blazorWebView" HostPage="wwwroot/index.html">
         <BlazorWebView.RootComponents>

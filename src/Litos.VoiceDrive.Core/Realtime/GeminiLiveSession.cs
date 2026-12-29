@@ -72,6 +72,11 @@ public sealed class GeminiLiveTranslator
             // Without it an audio session stops growing at about 15 minutes; with it the oldest turns are dropped instead.
             ["contextWindowCompression"] = new JsonObject { ["slidingWindow"] = new JsonObject() },
         };
+        if (options.GeminiVoice is { } voice)
+            setup["generationConfig"]!["speechConfig"] = new JsonObject
+            {
+                ["voiceConfig"] = new JsonObject { ["prebuiltVoiceConfig"] = new JsonObject { ["voiceName"] = voice } },
+            };
         if (RealtimeTools.Gemini(options) is { Count: > 0 } tools) setup["tools"] = tools;
         // Live mode's "Answering" setting: how soon the end of speech counts as the end of the turn.
         if (options.Eagerness is "low" or "high")

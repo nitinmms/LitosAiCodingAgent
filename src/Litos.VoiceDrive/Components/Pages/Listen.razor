@@ -1,0 +1,321 @@
+@page "/listen"
+@implements IDisposable
+@using Litos.VoiceDrive.Agent.Listening
+@using Litos.VoiceDrive.Core.Realtime
+
+@* Podcasts and made shows (docs/voice-drive-listening.md §6): started here or by voice; broken into by voice. *@
+
+<div class="top">
+    <div style="display:flex;align-items:center;gap:8px">
+        <a class="icon" href="" aria-label="Back">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+        </a>
+        <h1>Listen</h1>
+    </div>
+</div>
+
+@if (!Host.Loaded)
+{
+    <div class="hero"><div class="s">Loading…</div></div>
+}
+else
+{
+    @if (_problem is not null)
+    {
+        <div class="warn">@_problem</div>
+    }
+
+    @if (Listening.Current is { } now && (Listening.Wanted || !now.Finished))
+    {
+        <section class="sec">
+            <h2>Now playing</h2>
+            <div class="row col">
+                <div class="lbl">@now.Title<span class="sub">@(now.IsShow ? "Your show, with Maya and Arjun" : now.Show)</span></div>
+                <progress max="@Math.Max(1, now.DurationSeconds)" value="@now.Position" aria-label="Place"></progress>
+                <span class="sub">@ListeningItem.Clock(now.Position)@(now.DurationSeconds > 0 ? " of " + ListeningItem.Clock(now.DurationSeconds) : "") · @NowState</span>
+                <div class="rowbtns">
+                    @if (Listening.Wanted)
+                    {
+                        <button class="small" @onclick="Listening.Stop">Pause</button>
+                    }
+                    else
+                    {
+                        <button class="small" @onclick="() => Play(now)">Play</button>
+                    }
+                    <button class="small" @onclick="() => Play(now, now.Position - 30)">Back 30 s</button>
+                    <button class="small" disabled="@(Host.State is RealtimeState.Stopped or RealtimeState.Active)" @onclick="Host.Press">Talk about it</button>
+                </div>
+                <span class="sub">While it plays, say “@DriveHost.WakeWordSpoken” and just ask. Go quiet, or say “carry on”, and it goes on.</span>
+            </div>
+        </section>
+    }
+
+    <section class="sec">
+        <h2>Find a podcast</h2>
+        <div class="row col">
+            <form class="rowbtns" @onsubmit="FindAsync">
+                <input class="field" type="search" aria-label="Podcast name" placeholder="Name of a podcast" @bind="_search" @bind:event="oninput" />
+                <button class="small" type="submit" disabled="@(_busy || string.IsNullOrWhiteSpace(_search))">@(_busy ? "Looking…" : "Search")</button>
+            </form>
+        </div>
+        @if (_show is null)
+        {
+            @foreach (var show in _shows ?? Listening.Directory.Known())
+            {
+                <div class="row">
+                    <div class="lbl">@show.Name<span class="sub">@show.By</span></div>
+                    <button class="small" disabled="@_busy" @onclick="() => OpenAsync(show)">Episodes</button>
+                </div>
+            }
+            @if (_shows is { Count: 0 })
+            {
+                <div class="row"><span class="sub">Nothing found. Some shows are only on Spotify and can't be played here.</span></div>
+            }
+        }
+        else
+        {
+            <div class="row">
+                <div class="lbl">@_show.Name<span class="sub">@_episodes.Count episodes, newest first</span></div>
+                <button class="small" @onclick="() => _show = null">Close</button>
+            </div>
+            <div class="row col">
+                <input class="field" type="search" aria-label="Search its episodes" placeholder="Search by guest or topic" @bind="_within" @bind:event="oninput" />
+            </div>
+            @foreach (var e in Matching)
+            {
+                var item = Listening.ItemFor(e);
+                <div class="row col">
+                    <div class="lbl">@e.Title<span class="sub">@Describe(e, item)</span></div>
+                    <div class="rowbtns">
+                        <button class="small" @onclick="() => PlayEpisode(item)">@(item.Position > 60 ? "Carry on" : "Play")</button>
+                        @if (_downloading.TryGetValue(item.Id, out var percent))
+                        {
+                            <button class="small" disabled>Downloading @percent%</button>
+                        }
+                        else if (item.AudioFile is null)
+                        {
+                            <button class="small" @onclick="() => DownloadAsync(item)">Download</button>
+                        }
+                    </div>
+                </div>
+            }
+        }
+    </section>
+
+    <section class="sec">
+        <h2>Make a show</h2>
+        <div class="row col">
+            <div class="lbl">Maya and Arjun talk it through<span class="sub">From a topic, files and links you shared (tick as many as you like), or both.</span></div>
+            <input class="field" aria-label="Topic" placeholder="@TopicHint" @bind="_topic" @bind:event="oninput" />
+            @foreach (var file in _files)
+            {
+                <label class="sub"><input type="checkbox" checked="@_chosen.Contains(file.Name)" @onchange="e => Choose(file.Name, (bool)e.Value!)" /> @file.Name</label>
+            }
+            @if (_files.Count == 0)
+            {
+                <span class="sub">To make one from a file or a web page, <a href="files">share it first</a>.</span>
+            }
+            <div class="rowbtns">
+                <select aria-label="Kind of show" @bind="_style">
+                    <option value="@ShowStyle.Explain">Explain it</option>
+                    <option value="@ShowStyle.Debate">Debate it</option>
+                    <option value="@ShowStyle.Week">My week</option>
+                    <option value="@ShowStyle.News">News</option>
+                </select>
+                <select aria-label="Length" @bind="_minutes">
+                    <option value="5">5 minutes</option>
+                    <option value="8">8 minutes</option>
+                    <option value="10">10 minutes</option>
+                    <option value="15">15 minutes</option>
+                    <option value="20">20 minutes</option>
+                </select>
+                <button class="small" disabled="@(Host.MakeShow.Making || !CanMake)" @onclick="Make">@(Host.MakeShow.Making ? "Making it…" : "Make it")</button>
+            </div>
+            @if (Host.MakeShow.Making)
+            {
+                <span class="sub">It takes a minute or two. It appears below when it's ready; while you drive, you're asked before it plays.</span>
+            }
+            @if (Host.ShowProblem is { } why)
+            {
+                <span class="sub bad">@why</span>
+            }
+        </div>
+    </section>
+
+    @if (_items.Count > 0)
+    {
+        <section class="sec">
+            <h2>Carry on listening</h2>
+            @foreach (var item in _items)
+            {
+                <div class="row col">
+                    <div class="lbl">@item.Title<span class="sub">@Where(item)</span></div>
+                    <div class="rowbtns">
+                        <button class="small" @onclick="() => Play(item)">@(item.Finished ? "Play again" : item.Position > 5 ? "Carry on" : "Play")</button>
+                        <button class="small danger" @onclick="() => Remove(item)">Remove</button>
+                    </div>
+                </div>
+            }
+        </section>
+    }
+}
+
+@code {
+    static DriveHost Host => DriveHost.Instance;
+    static ListeningController Listening => Host.Listening;
+
+    readonly Dictionary<string, int> _downloading = new();
+    readonly HashSet<string> _chosen = [];
+    readonly CancellationTokenSource _gone = new();
+    Timer? _timer;
+    IReadOnlyList<ListeningItem> _items = [];
+    List<SharedFile> _files = [];
+    IReadOnlyList<PodcastShow>? _shows;
+    PodcastShow? _show;
+    IReadOnlyList<PodcastEpisode> _episodes = [];
+    string _search = "", _within = "", _topic = "", _style = ShowStyle.Explain, _minutes = "8";
+    string? _problem;
+    bool _busy;
+
+    string NowState => !Listening.Wanted ? "paused"
+        : Listening.Playing ? "playing"
+        : Listening.Waiting ? "the next part is being made"
+        : Host.State == RealtimeState.Active ? "paused while you talk"
+        : "starting";
+
+    string TopicHint => _style switch { ShowStyle.News => "Topics, separated by commas", ShowStyle.Week => "Anything to dwell on (optional)", _ => "What should it be about?" };
+    bool CanMake => _style == ShowStyle.Week || _topic.Trim().Length > 0 || (_chosen.Count > 0 && _style != ShowStyle.News);
+
+    IEnumerable<PodcastEpisode> Matching => _episodes
+        .Where(e => _within.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).All(w => e.Title.Contains(w, StringComparison.OrdinalIgnoreCase) || e.Description.Contains(w, StringComparison.OrdinalIgnoreCase)))
+        .Take(20);
+
+    protected override void OnInitialized()
+    {
+        Host.Changed += Refresh;
+        _timer = new Timer(_ => { if (Host.Loaded && Listening.Playing) InvokeAsync(StateHasChanged); }, null, 2000, 2000); // the place moves on
+        Refresh();
+    }
+
+    void Refresh() => InvokeAsync(() =>
+    {
+        if (Host.Loaded)
+        {
+            _items = [.. Listening.Store.All().Where(i => i.Id != Listening.Current?.Id || i.Finished).Take(15)];
+            _files = [.. Host.Shared.Files.Where(f => f.Status == SharedFileStatus.Ready)];
+            _chosen.IntersectWith(_files.Select(f => f.Name));
+        }
+        StateHasChanged();
+    });
+
+    void Play(ListeningItem item, double? at = null)
+    {
+        _problem = null;
+        Host.PlayNow(item, at);
+    }
+
+    void PlayEpisode(ListeningItem item)
+    {
+        Listening.Directory.Remember(_show!);
+        Play(item);
+    }
+
+    Task FindAsync() => TryAsync(async () =>
+    {
+        _show = null;
+        _shows = await Listening.Directory.SearchAsync(_search.Trim(), _gone.Token);
+    });
+
+    Task OpenAsync(PodcastShow show) => TryAsync(async () =>
+    {
+        _episodes = await Listening.Directory.EpisodesAsync(show, _gone.Token);
+        _within = "";
+        _show = show;
+    });
+
+    async Task DownloadAsync(ListeningItem item)
+    {
+        if (!_downloading.TryAdd(item.Id, 0)) return;
+        Listening.Directory.Remember(_show!);
+        try
+        {
+            // It goes on when this screen is left; only the percentage isn't shown any more.
+            await Listening.DownloadAsync(item, new Progress<int>(p => { if (_downloading.ContainsKey(item.Id)) _downloading[item.Id] = p; InvokeAsync(StateHasChanged); }), CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _problem = $"\"{item.Title}\" couldn't be downloaded: {ex.Message}";
+        }
+        finally
+        {
+            _downloading.Remove(item.Id);
+        }
+    }
+
+    async Task TryAsync(Func<Task> work)
+    {
+        _problem = null;
+        _busy = true;
+        try
+        {
+            await work();
+        }
+        catch (OperationCanceledException) when (_gone.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            Host.Log.Write($"Listen screen: {ex.GetType().Name}: {ex.Message}");
+            _problem = "The podcast directory couldn't be reached. Downloaded episodes still play.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    void Choose(string name, bool on)
+    {
+        if (on) _chosen.Add(name);
+        else _chosen.Remove(name);
+    }
+
+    void Make()
+    {
+        Host.MakeAShow(new ShowRequest(_topic.Trim(), [.. _chosen], _style, int.Parse(_minutes, System.Globalization.CultureInfo.InvariantCulture)));
+        _topic = "";
+        _chosen.Clear();
+    }
+
+    void Remove(ListeningItem item)
+    {
+        Listening.Store.Delete(item.Id);
+        Refresh();
+    }
+
+    static string Describe(PodcastEpisode e, ListeningItem item) => string.Join(" · ", new[]
+    {
+        e.Published?.ToLocalTime().ToString("d MMM yyyy"),
+        item.DurationSeconds > 0 ? Length(item.DurationSeconds) : null,
+        item.Position > 60 ? "at " + ListeningItem.Clock(item.Position) : null,
+        item.AudioFile is not null ? "downloaded" : null,
+        e.TranscriptUrl is null ? null : "has a transcript",
+    }.OfType<string>());
+
+    static string Where(ListeningItem i) => string.Join(" · ", new[]
+    {
+        i.IsShow ? "Your show" : i.Show,
+        i.Finished ? "finished" : i.Position > 5 ? "at " + ListeningItem.Clock(i.Position) : "not started",
+        i.DurationSeconds > 0 ? Length(i.DurationSeconds) : null,
+        i.AudioFile is not null ? "downloaded" : null,
+    }.OfType<string>());
+
+    static string Length(double seconds) => seconds >= 3600 ? $"{(int)(seconds / 3600)} h {(int)(seconds % 3600 / 60)} min" : $"{Math.Max(1, Math.Round(seconds / 60))} min";
+
+    public void Dispose()
+    {
+        Host.Changed -= Refresh;
+        _timer?.Dispose();
+        _gone.Cancel();
+    }
+}

@@ -7,6 +7,7 @@ using Litos.Agent.Session;
 using Litos.Agent.Streaming;
 using Litos.Agent.Tools;
 using Litos.Persistence;
+using Litos.VoiceDrive.Agent.Briefing;
 using Litos.VoiceDrive.Agent.Grill;
 using Litos.VoiceDrive.Agent.History;
 using Litos.VoiceDrive.Agent.Journal;
@@ -52,6 +53,9 @@ public sealed class PhoneLitosOptions
     /// <summary>Makes the chat provider for a key; tests give a fake.</summary>
     public Func<string, string, IChatProvider> NewProvider { get; init; } = ChatProviders.Create;
 
+    /// <summary>How long after a journal change the briefing's items are prepared again (§4.2); tests set it long.</summary>
+    public TimeSpan BriefingPrepDelay { get; init; } = TimeSpan.FromMinutes(1);
+
     /// <summary>How long a live ask may run before the driver is told it carries on in the background.</summary>
     public TimeSpan AskPatience { get; init; } = TimeSpan.FromSeconds(75);
 }
@@ -87,7 +91,12 @@ public sealed class PhoneLitos : IDisposable
         Jobs = new PhoneJobs(this, options.Notice, options.Log, options.Clock);
         Grills = new GrillStore(Path.Combine(options.DataFolder, "grill"), options.Clock);
         Journal = new JournalStore(Path.Combine(options.DataFolder, "journal.db"), new KeyedEmbedder(options.Key), options.Clock);
+        Briefings = new BriefingStore(Path.Combine(options.DataFolder, "briefing.json"));
+        Journal.Changed += OnJournalChanged;
     }
+
+    /// <summary>The drive-start briefing's prepared items and today's marks (docs/voice-drive-briefing.md).</summary>
+    public BriefingStore Briefings { get; }
 
     /// <summary>The driver's journal (docs/voice-drive-journal.md): written by the live voice's journal tool, searched by Litos.</summary>
     public JournalStore Journal { get; }
@@ -153,6 +162,19 @@ public sealed class PhoneLitos : IDisposable
         var search = new WebSearchTool(_o.Key, () => _o.Model() is { Provider: ChatProviders.OpenRouter, Model: { Length: > 0 } m } ? m : null);
         var result = await search.InvokeAsync(System.Text.Json.JsonSerializer.SerializeToElement(new { query }), ct);
         return result.IsError ? null : result.Text;
+    }
+
+    /// <summary>A web search with the user's keys, or null when there is none: for making a show.</summary>
+    public Func<string, CancellationToken, Task<string?>>? WebSearch => _o.Search ?? (WebSearchTool.Available(_o.Key) ? SearchAsync : null);
+
+    /// <summary>The automatic model at one provider (say, to transcribe a stretch of audio), or null without a key or a list.</summary>
+    public async Task<string?> DefaultModelAsync(string provider, CancellationToken ct)
+    {
+        if (_o.Key(provider) is not { } key) return null;
+        if (_defaultModels.TryGetValue(provider, out var cached)) return cached;
+        var pick = ChatProviders.PickDefault(provider, await _o.NewProvider(provider, key).ListModelsAsync(ct));
+        if (pick is not null) _defaultModels[provider] = pick;
+        return pick;
     }
 
     // ---------- grill me ----------
@@ -361,6 +383,80 @@ public sealed class PhoneLitos : IDisposable
     {
         foreach (var journey in History.JourneysUnreadBy(MemoryReader))
             if (journey != exceptJourney) await MemoryPassAsync(journey, ct);
+    }
+
+    // ---------- the drive-start briefing (docs/voice-drive-briefing.md) ----------
+
+    /// <summary>Prepared items older than this are made again at app start (§4.2).</summary>
+    public static readonly TimeSpan BriefingStaleAfter = TimeSpan.FromHours(12);
+
+    /// <summary>A journal change prepares the items again at most this often.</summary>
+    public static readonly TimeSpan BriefingPrepAtMostEvery = TimeSpan.FromMinutes(10);
+
+    readonly SemaphoreSlim _briefingPrep = new(1, 1);
+    int _briefingPrepScheduled;
+
+    /// <summary>
+    /// The briefing for a drive starting now, assembled on the phone with no model call, or null when there's nothing
+    /// to say (or it's off). What it says is marked said, so a later drive today says only what's new.
+    /// </summary>
+    public DriveBriefing? StartBriefing(BriefingSettings settings)
+    {
+        var briefing = BriefingBuilder.Build(Briefings, _o.Lists, settings, _o.Clock.GetUtcNow());
+        if (briefing is not null)
+            Briefings.MarkSaid(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(_o.Clock.GetUtcNow(), _o.Clock.LocalTimeZone).DateTime), briefing.Keys);
+        return briefing;
+    }
+
+    /// <summary>
+    /// Litos prepares the briefing's items ahead (§4.2): open work-log threads and dated things coming up, with only
+    /// read tools. False when there's no model or the turn failed; the briefing then goes without them.
+    /// </summary>
+    public async Task<bool> PrepareBriefingAsync(CancellationToken ct = default)
+    {
+        if (!HasModel) return false;
+        await _briefingPrep.WaitAsync(ct);
+        try
+        {
+            var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(_o.Clock.GetUtcNow(), _o.Clock.LocalTimeZone).DateTime);
+            var tools = new List<ITool>(MemoryTools.ReadOnly(Memory)) { new JournalSearchTool(Journal) };
+            var result = await RunTurnAsync($"brief-{today:yyyyMMdd}", TurnKind.Housekeeping, BriefingPrompts.Prepare(today), ct, tools);
+            if (!result.Ok) return false;
+            var items = BriefingPrompts.Parse(result.Text);
+            Briefings.SavePrepared(items, _o.Clock.GetUtcNow());
+            _o.Log($"Briefing prepared: {items.Count} item{(items.Count == 1 ? "" : "s")}.");
+            return true;
+        }
+        finally
+        {
+            _briefingPrep.Release();
+        }
+    }
+
+    /// <summary>At app start: prepares the items again if they're older than <see cref="BriefingStaleAfter"/>.</summary>
+    public Task<bool> PrepareBriefingIfStaleAsync(CancellationToken ct = default) =>
+        Briefings.PreparedAt is { } made && _o.Clock.GetUtcNow() - made < BriefingStaleAfter ? Task.FromResult(false) : PrepareBriefingAsync(ct);
+
+    /// <summary>A journal entry changed: the items are prepared again a little later, at most every ten minutes.</summary>
+    void OnJournalChanged()
+    {
+        if (!HasModel || Interlocked.Exchange(ref _briefingPrepScheduled, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(_o.BriefingPrepDelay, _o.Clock);
+                if (Briefings.PreparedAt is not { } made || _o.Clock.GetUtcNow() - made >= BriefingPrepAtMostEvery) await PrepareBriefingAsync();
+            }
+            catch (Exception ex)
+            {
+                _o.Log($"Preparing the briefing failed: {ex.GetType().Name}: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _briefingPrepScheduled, 0);
+            }
+        });
     }
 
     // ---------- running a turn ----------

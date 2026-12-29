@@ -1,11 +1,15 @@
 ﻿@page "/"
 @implements IDisposable
 @inject NavigationManager Nav
+@using Litos.VoiceDrive.Agent
 @using Litos.VoiceDrive.Core.Realtime
 
 <div class="top">
-    <h1>Litos Voice Drive</h1>
+    <h1 style="font-size:20px">Litos Voice Drive</h1>
     <div style="display:flex;gap:4px">
+    <a class="icon" href="listen" aria-label="Listen">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18v-6a9 9 0 0 1 18 0v6"></path><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path></svg>
+    </a>
     <a class="icon" href="journal" aria-label="Journal">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
     </a>
@@ -101,6 +105,47 @@ else
         }
     </div>
     <div class="foot">@(Host.Driving ? "Lock the screen any time; Voice Drive keeps listening. Steering-wheel Next/Previous = " + ActionLabel + "." : "Start once before you drive. After that, no need to touch the phone.")</div>
+
+    @if (Host.Driving && Host.Listening is { Wanted: true, Current: { } on })
+    {
+        <a class="card on" href="listen">
+            <div class="h">@(Host.Listening.Playing ? "Playing" : "Paused")</div>
+            <div class="line">@on.Title</div>
+        </a>
+    }
+
+    @if (!Host.Driving) // nothing to read while driving
+    {
+        <section class="sec">
+            <h2>What you can do</h2>
+            @foreach (var f in AppFeatures.All)
+            {
+                <details class="feature" name="feature">
+                    <summary class="lbl">@f.Title<span class="sub">@f.Short</span></summary>
+                    <div class="how">
+                        <div class="line">@f.What</div>
+                        <div class="tag">Say “@DriveHost.WakeWordSpoken”, then</div>
+                        @foreach (var phrase in f.Say)
+                        {
+                            <div class="line">“@phrase”</div>
+                        }
+                        @if (f.Note.Length > 0)
+                        {
+                            <div class="sub">@f.Note</div>
+                        }
+                        @if (f.Missing(LitosKeyStore.Get) is { } missing)
+                        {
+                            <div class="sub bad">@missing</div>
+                        }
+                        @if (f.Page is { } screen)
+                        {
+                            <div class="rowbtns"><button class="small" @onclick="() => Nav.NavigateTo(screen.Address)">@screen.Label</button></div>
+                        }
+                    </div>
+                </details>
+            }
+        </section>
+    }
 }
 
 @code {
@@ -118,7 +163,6 @@ else
 
     string Title => !Host.Driving ? "Ready" : Host.State switch
     {
-        RealtimeState.Standby when Host.Settings.OnlyInCar && !Host.CarConnected => "Waiting for the car",
         RealtimeState.Standby => $"Say “{DriveHost.WakeWordSpoken}”",
         RealtimeState.Connecting => "Connecting…",
         RealtimeState.Active => "Live: just talk",
@@ -129,7 +173,6 @@ else
         ? $"Tap Start, then say “{DriveHost.WakeWordSpoken}” and your question."
         : Host.State switch
         {
-            RealtimeState.Standby when Host.Settings.OnlyInCar && !Host.CarConnected => "It starts listening when the phone connects to the car (you can change this in Settings).",
             RealtimeState.Standby => "Nothing is connected (or billed) until you say it.",
             RealtimeState.Connecting => "Go ahead and talk: what you say now is sent once it's connected.",
             RealtimeState.Active => $"Talk over it any time to interrupt. It disconnects after {Host.Settings.LiveIdleSeconds} s of quiet.",

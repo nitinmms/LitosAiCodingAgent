@@ -1,4 +1,4 @@
-@page "/settings"
+﻿@page "/settings"
 @implements IDisposable
 @inject NavigationManager Nav
 @using Litos.VoiceDrive.Core.Realtime
@@ -83,6 +83,28 @@
 </section>
 
 <section class="sec">
+    <h2>Drive-start briefing</h2>
+    <div class="row">
+        <label class="lbl" for="brief">When a drive starts<span class="sub">A short rundown: reminders due today, open work items from your journal, your lists, and anything below. Later drives the same day hear only what's new.</span></label>
+        <select id="brief" value="@S.BriefingMode" @onchange="e => Update(s => s with { BriefingMode = e.Value!.ToString()! })">
+            <option value="offer">Offer it</option><option value="now">Give it straight away</option><option value="off">Off</option>
+        </select>
+    </div>
+    <div class="row col">
+        <label class="lbl" for="briefcity">Weather for<span class="sub">A city name, or leave empty for no weather.</span></label>
+        <input id="briefcity" class="field" placeholder="e.g. Pune" value="@S.BriefingCity" @onchange="e => Update(s => s with { BriefingCity = Typed(e) })" />
+    </div>
+    <div class="row col">
+        <label class="lbl" for="brieftopics">Headlines on<span class="sub">Up to three topics, separated by commas, or leave empty.</span></label>
+        <input id="brieftopics" class="field" placeholder="e.g. cricket, AI news" value="@S.BriefingTopics" @onchange="e => Update(s => s with { BriefingTopics = Typed(e) })" />
+    </div>
+    <div class="row">
+        <label class="lbl" for="brieflearn">Also topics Litos knows you follow<span class="sub">From what Litos remembers about you.</span></label>
+        <input id="brieflearn" type="checkbox" checked="@S.BriefingMemoryTopics" @onchange="e => Update(s => s with { BriefingMemoryTopics = (bool)e.Value! })" />
+    </div>
+</section>
+
+<section class="sec">
     <h2>Litos</h2>
     <div class="row col">
         <div class="lbl">Litos's model<span class="sub">The text model Litos thinks with: making files, reading what you share, memory. It uses your own keys; the Gemini and OpenRouter keys above work here too. Now: @(_litosNow ?? "…")</span></div>
@@ -145,8 +167,8 @@
 <section class="sec">
     <h2>Listening</h2>
     <div class="row">
-        <label class="lbl" for="incar">Only listen in the car<span class="sub">Listens for the wake word only while the phone is connected to the car's hands-free</span></label>
-        <input id="incar" type="checkbox" checked="@S.OnlyInCar" @onchange="e => Update(s => s with { OnlyInCar = (bool)e.Value! })" />
+        <label class="lbl" for="aec">Echo cancelling for podcasts<span class="sub">Try this if “@DriveHost.WakeWordSpoken” isn't heard while a podcast or show plays. Applies from the next time it waits for the wake word.</span></label>
+        <input id="aec" type="checkbox" checked="@S.ListenEchoCancelling" @onchange="e => Update(s => s with { ListenEchoCancelling = (bool)e.Value! })" />
     </div>
 </section>
 
@@ -460,6 +482,8 @@
     void Refresh() => InvokeAsync(StateHasChanged);
 
     void Update(Func<VoiceSettings, VoiceSettings> change) => Host.SaveSettings(change(S));
+
+    static string Typed(ChangeEventArgs e) => (e.Value?.ToString() ?? "").Trim();
 
     async Task Test()
     {

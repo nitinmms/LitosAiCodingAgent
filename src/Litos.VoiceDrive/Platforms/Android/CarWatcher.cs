@@ -5,13 +5,12 @@ using Android.OS;
 namespace Litos.VoiceDrive;
 
 /// <summary>
-/// Whether the phone is connected to the car, taken to mean: a Bluetooth hands-free (SCO) device is available.
+/// Whether the phone is connected to the car, only to show it on Home (nothing depends on it), taken to mean: a Bluetooth hands-free (SCO) device is available.
 /// A Bluetooth speaker with a microphone counts too, which is what a desk test uses.
 /// </summary>
 sealed class CarWatcher : AudioDeviceCallback
 {
     readonly AudioManager _audio;
-    TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public CarWatcher(Context ctx)
     {
@@ -24,16 +23,6 @@ sealed class CarWatcher : AudioDeviceCallback
     public string? CarName { get; private set; }
     public event Action? Changed;
 
-    public async Task WaitConnectedAsync(CancellationToken ct)
-    {
-        while (!Connected) await _changed.Task.WaitAsync(ct);
-    }
-
-    public async Task WaitDisconnectedAsync(CancellationToken ct)
-    {
-        while (Connected) await _changed.Task.WaitAsync(ct);
-    }
-
     public override void OnAudioDevicesAdded(AudioDeviceInfo[]? addedDevices) => Refresh();
     public override void OnAudioDevicesRemoved(AudioDeviceInfo[]? removedDevices) => Refresh();
 
@@ -45,9 +34,6 @@ sealed class CarWatcher : AudioDeviceCallback
         if (connected == Connected && name == CarName) return;
         Connected = connected;
         CarName = name;
-        var previous = _changed;
-        _changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        previous.TrySetResult();
         Changed?.Invoke();
     }
 

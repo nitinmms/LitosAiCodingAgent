@@ -10,8 +10,6 @@ public sealed record VoiceSettings
     /// <summary>openWakeWord score needed to wake (0–1). Lower hears you over road noise but wakes by mistake more often.</summary>
     public float WakeThreshold { get; init; } = 0.5f;
 
-    /// <summary>Only listen for the wake word while a Bluetooth hands-free device (the car) is connected.</summary>
-    public bool OnlyInCar { get; init; } = true;
 
     /// <summary>Live mode: where the live model runs, <see cref="LiveProviders.OpenRouter"/> or <see cref="LiveProviders.Gemini"/>; each has its own key.</summary>
     public string LiveProvider { get; init; } = LiveProviders.OpenRouter;
@@ -43,6 +41,21 @@ public sealed record VoiceSettings
 
     /// <summary>Litos's model id at <see cref="LitosProvider"/>, or empty for the automatic choice (a fast, capable model).</summary>
     public string LitosModel { get; init; } = "";
+
+    /// <summary>The drive-start briefing (docs/voice-drive-briefing.md §4.6): "offer" (ask first), "now" or "off".</summary>
+    public string BriefingMode { get; init; } = "offer";
+
+    /// <summary>The city whose weather the briefing gives; empty for no weather.</summary>
+    public string BriefingCity { get; init; } = "";
+
+    /// <summary>Up to three topics, comma-separated, for a headline each in the briefing; empty for none.</summary>
+    public string BriefingTopics { get; init; } = "";
+
+    /// <summary>Also a headline on a topic memory says the driver follows.</summary>
+    public bool BriefingMemoryTopics { get; init; }
+
+    /// <summary>Hear the wake word through the call microphone with echo cancelling while a podcast or show plays. Off until a car test shows it helps.</summary>
+    public bool ListenEchoCancelling { get; init; }
 
     public RealtimeProvider Provider => LiveProvider == LiveProviders.Gemini ? RealtimeProvider.Gemini : RealtimeProvider.OpenRouter;
 

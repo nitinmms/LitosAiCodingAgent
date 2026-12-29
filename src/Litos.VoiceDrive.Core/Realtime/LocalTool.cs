@@ -11,6 +11,12 @@ namespace Litos.VoiceDrive.Core.Realtime;
 /// <param name="Run">The arguments as JSON in, the result as text out (for the model, not read out as is).</param>
 public sealed record LocalTool(string Name, string Description, JsonObject Parameters, string Guidance, Func<string, string> Run)
 {
+    /// <summary>
+    /// For a function that takes a moment (the network) or that closes the conversation: used instead of <see cref="Run"/>
+    /// in a live session, off the event loop, so the driver can go on talking.
+    /// </summary>
+    public Func<string, CancellationToken, Task<LocalToolResult>>? RunLive { get; init; }
+
     /// <summary>The parameters in Gemini's schema dialect: the same shape, with upper-case type names.</summary>
     public JsonObject GeminiParameters() => (JsonObject)Upper(Parameters.DeepClone());
 
@@ -34,4 +40,17 @@ public sealed record LocalTool(string Name, string Description, JsonObject Param
                 return node;
         }
     }
+}
+
+/// <summary>What a <see cref="LocalTool.RunLive"/> function gives back: text for the model, and whether the conversation closes.</summary>
+public sealed record LocalToolResult(string Output, SessionEnd End = SessionEnd.None);
+
+/// <summary>Whether a function's result closes the conversation, as when a podcast is to carry on (docs/voice-drive-listening.md).</summary>
+public enum SessionEnd
+{
+    None,
+    /// <summary>The model says something about the result first ("Playing the latest Dwarkesh"), then it closes.</summary>
+    AfterReply,
+    /// <summary>It closes as soon as whatever is being said has been said; the model isn't given the result.</summary>
+    Now,
 }

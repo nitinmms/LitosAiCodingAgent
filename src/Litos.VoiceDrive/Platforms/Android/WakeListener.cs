@@ -8,7 +8,10 @@ namespace Litos.VoiceDrive;
 /// Android's SpeechRecognizer it makes no sound, takes no audio focus (car music keeps playing) and needs no network.
 /// <see cref="Stop"/> joins the thread, so the microphone is free for the live session once it returns.
 /// </summary>
-sealed class WakeListener(WakeWordDetector detector, float threshold, Action<string> log)
+/// <param name="threshold">Read all the time: it is lower while a podcast plays.</param>
+/// <param name="maybe">Called with each score, for the podcast to dip when the wake word may have been said.</param>
+/// <param name="echoCancelling">Use the call microphone with Android's echo cancelling, to take the phone's own playing out of what it hears.</param>
+sealed class WakeListener(WakeWordDetector detector, Func<float> threshold, Action<float>? maybe, bool echoCancelling, Action<string> log)
 {
     const float NearMiss = 0.25f;
     Thread? _thread;
@@ -31,13 +34,19 @@ sealed class WakeListener(WakeWordDetector detector, float threshold, Action<str
     void Run(Action<float> onWake, Action<Exception> onFailed)
     {
         AudioRecord? record = null;
+        Android.Media.Audiofx.AcousticEchoCanceler? echo = null;
         try
         {
             var minBuffer = AudioRecord.GetMinBufferSize(WakeWordDetector.SampleRate, ChannelIn.Mono, Encoding.Pcm16bit);
-            record = new AudioRecord(AudioSource.VoiceRecognition, WakeWordDetector.SampleRate, ChannelIn.Mono, Encoding.Pcm16bit,
+            record = new AudioRecord(echoCancelling ? AudioSource.VoiceCommunication : AudioSource.VoiceRecognition, WakeWordDetector.SampleRate, ChannelIn.Mono, Encoding.Pcm16bit,
                 Math.Max(minBuffer, WakeWordDetector.ChunkSamples * 2 * 4));
             if (record.State != State.Initialized) throw new InvalidOperationException("The microphone could not be opened.");
 
+            if (echoCancelling && Android.Media.Audiofx.AcousticEchoCanceler.IsAvailable)
+            {
+                echo = Android.Media.Audiofx.AcousticEchoCanceler.Create(record.AudioSessionId);
+                echo?.SetEnabled(true);
+            }
             detector.Reset();
             var chunk = new short[WakeWordDetector.ChunkSamples];
             var chunks = 0;
@@ -45,7 +54,7 @@ sealed class WakeListener(WakeWordDetector detector, float threshold, Action<str
             var busy = TimeSpan.Zero;
             var reportAt = DateTime.Now.AddMinutes(1);
             record.StartRecording();
-            log($"Waiting for the wake word (threshold {threshold:0.00}).");
+            log($"Waiting for the wake word (threshold {threshold():0.00}{(echoCancelling ? $", echo cancelling {(echo?.Enabled == true ? "on" : "not available")}" : "")}).");
 
             while (_running)
             {
@@ -64,7 +73,7 @@ sealed class WakeListener(WakeWordDetector detector, float threshold, Action<str
                 chunks++;
                 peak = Math.Max(peak, score);
 
-                if (score >= threshold)
+                if (score >= threshold())
                 {
                     log($"Wake word heard (score {score:0.00}).");
                     _running = false;
@@ -74,6 +83,7 @@ sealed class WakeListener(WakeWordDetector detector, float threshold, Action<str
                     onWake(score);
                     return;
                 }
+                maybe?.Invoke(score);
                 if (score >= NearMiss) log($"Wake word near miss (score {score:0.00}).");
                 if (DateTime.Now >= reportAt)
                 {
@@ -92,6 +102,7 @@ sealed class WakeListener(WakeWordDetector detector, float threshold, Action<str
         }
         finally
         {
+            echo?.Release();
             if (record is not null)
             {
                 try { record.Stop(); } catch { }

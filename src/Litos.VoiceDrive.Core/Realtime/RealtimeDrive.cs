@@ -86,9 +86,10 @@ public sealed class RealtimeDrive
 
     /// <summary>
     /// A line of Litos's to pass on; or (<paramref name="IsFile"/>) the note that hands over a shared file; or
-    /// (<paramref name="IsReminder"/>) a reminder the driver set, now due.
+    /// (<paramref name="IsReminder"/>) a reminder the driver set, now due; or (<paramref name="IsBrief"/>) the
+    /// drive-start briefing, already worded as instructions.
     /// </summary>
-    readonly record struct Notice(string Text, bool IsFile = false, bool IsReminder = false);
+    readonly record struct Notice(string Text, bool IsFile = false, bool IsReminder = false, bool IsBrief = false);
     volatile bool _standByHeard;
 
     /// <summary>A reminder came due while standing by: the next wait for the wake word ends at once (after any call).</summary>
@@ -199,6 +200,18 @@ public sealed class RealtimeDrive
     /// </summary>
     public Func<IReadOnlyList<LocalTool>>? LocalTools { get; init; }
 
+    /// <summary>
+    /// What is being listened to (a podcast or a show, docs/voice-drive-listening.md): who said what up to where it was
+    /// paused, read at every wake and put in the live model's instructions; null when nothing is on.
+    /// </summary>
+    public Func<string?>? Listening { get; init; }
+
+    /// <summary>
+    /// While something is being listened to, the quiet after which the conversation closes so it can carry on:
+    /// <c>Quiet</c> once anything was said, <c>NothingSaid</c> when nothing was (most likely a false wake). Null: the usual.
+    /// </summary>
+    public Func<(TimeSpan Quiet, TimeSpan NothingSaid)?>? ListeningQuiet { get; init; }
+
     /// <summary>Steering-wheel button or Talk on screen: wakes it without the wake word, or interrupts it while it talks.</summary>
     public void Press()
     {
@@ -277,6 +290,35 @@ public sealed class RealtimeDrive
             }
         }
         HoldReminder(text);
+    }
+
+    /// <summary>
+    /// The drive-start briefing (docs/voice-drive-briefing.md §4.4), worded as instructions for the live model: standing
+    /// by, a chime, then a conversation opens and the model speaks first; in a conversation, handed over at its next
+    /// pause. Any thread.
+    /// </summary>
+    public void Brief(string instructions)
+    {
+        if (string.IsNullOrWhiteSpace(instructions)) return;
+        instructions = instructions.Trim();
+        lock (_gate)
+        {
+            if (_liveNotices is { } live)
+            {
+                live.Enqueue(new Notice(instructions, IsBrief: true));
+                return;
+            }
+            if (State == RealtimeState.Connecting)
+            {
+                _filesWhileConnecting.Add(new Notice(instructions, IsBrief: true));
+                return;
+            }
+        }
+        _held.Enqueue(instructions);
+        _reminderWake = true;
+        lock (_gate) _manualWake.TrySetResult();
+        _log("The drive-start briefing is ready: opening a conversation to offer it.");
+        Changed?.Invoke();
     }
 
     void HoldReminder(string text)
@@ -401,6 +443,11 @@ public sealed class RealtimeDrive
         {
             options = options with { Instructions = options.Instructions + " " + files };
             _log($"Starting with the files you shared ({files.Length:N0} characters).");
+        }
+        if (Listening?.Invoke() is { Length: > 0 } listening)
+        {
+            options = options with { Instructions = options.Instructions + " " + listening };
+            _log($"Starting with what you were listening to ({listening.Length:N0} characters).");
         }
         var held = _held.ToArray(); // taken off the queue only once the session is ready, so a failed connect keeps them
         if (held.Length > 0)
@@ -551,6 +598,7 @@ public sealed class RealtimeDrive
             lock (_gate) _liveNotices = null;
             while (notices.TryDequeue(out var notice))
                 if (notice.IsReminder) HoldReminder(notice.Text);
+                else if (notice.IsBrief) _held.Enqueue(notice.Text);
                 else if (!notice.IsFile) _held.Enqueue(HeldNotice(notice.Text));
             // Asks still running carry on (to the end of the drive): their answers are held for the next wake, as is
             // any answer that came but wasn't handed over.
@@ -568,7 +616,7 @@ public sealed class RealtimeDrive
     {
         public bool Open = true;
         /// <summary><c>Local</c>: answered on the phone (notes, reminders), not by Litos.</summary>
-        public readonly System.Collections.Concurrent.ConcurrentQueue<(RealtimeEvent.FunctionCall Call, string Task, string Output, TimeSpan Took, bool Local)> Results = new();
+        public readonly System.Collections.Concurrent.ConcurrentQueue<(RealtimeEvent.FunctionCall Call, string Task, string Output, TimeSpan Took, bool Local, SessionEnd End)> Results = new();
     }
 
     void Hold(string task, string answer)
@@ -583,6 +631,10 @@ public sealed class RealtimeDrive
     {
         var pendingAsks = 0;
         var results = inbox.Results;
+        long? endAfterReplyAt = null;  // a function (play a podcast) closes the conversation once the model has replied to it
+        var endReplied = false;
+        RealtimeEvent.FunctionCall? endedBy = null; // the unanswered call that is closing it now
+        var anythingSaid = false;
         long? standByAt = null;        // the driver said "stand by": close once the goodbye has played
         long? heldNoteDue = hasHeld ? _clock.GetTimestamp() + (long)(HeldNoteAfter.TotalSeconds * _clock.TimestampFrequency) : null;
         long? toneDue = null;          // the next "still working" beep while Litos works and nothing else is heard
@@ -638,10 +690,16 @@ public sealed class RealtimeDrive
                         callerSpeaking = true;
                         speechStartMs = started.AudioStartMs;
                         heldNoteDue = null; // the driver is talking: the model tells them in its reply
-                        if (standByAt is not null)
+                        anythingSaid = true;
+                        if (standByAt is not null || endAfterReplyAt is not null)
                         {
-                            standByAt = null;
+                            standByAt = endAfterReplyAt = null;
                             _log("You carried on talking: staying on.");
+                        }
+                        if (endedBy is { } unanswered)
+                        {
+                            endedBy = null;
+                            client.SendFunctionOutput(unanswered.CallId, unanswered.Name, "The driver carried on talking, so it is still paused. Listen to them; call this again when they want it to carry on.");
                         }
                         lastActivity = _clock.GetTimestamp();
                         if (audio.IsPlaying || responseActive)
@@ -665,6 +723,7 @@ public sealed class RealtimeDrive
                         break;
                     case RealtimeEvent.InputTranscript words:
                         if (!OwnTranscriptionOnly) heard.Append(words.Text);
+                        anythingSaid = true;
                         quietSince = null; // the driver is talking, even if no speech event came
                         heldNoteDue = null;
                         break;
@@ -672,6 +731,8 @@ public sealed class RealtimeDrive
                         FlushHeard();
                         responseActive = true;
                         respondedSinceResult = true;
+                        anythingSaid = true;
+                        if (endAfterReplyAt is not null) endReplied = true;
                         currentResponse = created.ResponseId;
                         break;
                     case RealtimeEvent.AudioDelta delta:
@@ -710,7 +771,7 @@ public sealed class RealtimeDrive
                         {
                             lock (inbox)
                             {
-                                if (inbox.Open) results.Enqueue((call, task, output, _clock.GetElapsedTime(askedAt), false));
+                                if (inbox.Open) results.Enqueue((call, task, output, _clock.GetElapsedTime(askedAt), false, SessionEnd.None));
                                 else Hold(task, output);
                             }
                         }, () => Interlocked.Decrement(ref pendingAsks), ct);
@@ -719,6 +780,14 @@ public sealed class RealtimeDrive
                         _standByHeard = false;
                         if (standByAt is null) _log("You asked it to stand by: closing once it has finished speaking.");
                         standByAt = _clock.GetTimestamp();
+                        break;
+                    case RealtimeEvent.FunctionCall call when options.LocalTools.FirstOrDefault(t => t.Name == call.Name) is { RunLive: { } runLive }:
+                        Interlocked.Increment(ref pendingAsks);
+                        _ = RunLocalAsync(call, runLive, done =>
+                        {
+                            lock (inbox)
+                                if (inbox.Open) results.Enqueue((call, "", done.Output, TimeSpan.Zero, true, done.End));
+                        }, () => Interlocked.Decrement(ref pendingAsks), ct);
                         break;
                     case RealtimeEvent.FunctionCall call when options.LocalTools.FirstOrDefault(t => t.Name == call.Name) is { } tool:
                         // Answered here and now; handed over like Litos's answers, so it fits the conversation the same way.
@@ -732,7 +801,7 @@ public sealed class RealtimeDrive
                             output = $"That didn't work ({ex.GetType().Name}). Tell the driver it couldn't be saved.";
                         }
                         _log($"{tool.Name}: {output}");
-                        lock (inbox) results.Enqueue((call, "", output, TimeSpan.Zero, true));
+                        lock (inbox) results.Enqueue((call, "", output, TimeSpan.Zero, true, SessionEnd.None));
                         break;
                     case RealtimeEvent.FunctionCall call:
                         // A tool this session doesn't have: answer so the model isn't left waiting.
@@ -753,8 +822,18 @@ public sealed class RealtimeDrive
             // A finished ask: Gemini fits it in itself; elsewhere it waits for a real pause (nobody speaking, no reply
             // under way, nothing playing, a second of quiet), so it isn't half-used by a reply already being made.
             var pause = !callerSpeaking && !responseActive && !audio.IsPlaying && _clock.GetElapsedTime(lastActivity) >= ToolResultPause;
-            if (!results.IsEmpty && (client.SchedulesToolResults || pause) && results.TryDequeue(out var result))
+            if (results.TryPeek(out var next) && next.End == SessionEnd.Now && results.TryDequeue(out _))
             {
+                endedBy = next.Call;
+                standByAt ??= _clock.GetTimestamp();
+            }
+            else if (!results.IsEmpty && (client.SchedulesToolResults || pause) && results.TryDequeue(out var result))
+            {
+                if (result.End == SessionEnd.AfterReply)
+                {
+                    endAfterReplyAt = _clock.GetTimestamp();
+                    endReplied = false;
+                }
                 client.SendFunctionOutput(result.Call.CallId, result.Call.Name, result.Output);
                 _log((result.Local ? $"The {result.Call.Name} result" : "Litos's answer") + " handed to the model" + (client.SchedulesToolResults ? "." : " in a pause."));
                 if (!result.Local) Stats = Stats with { LastLitosTime = result.Took };
@@ -804,11 +883,11 @@ public sealed class RealtimeDrive
             // or a reply, and not while closing.
             if (!notices.IsEmpty && pause && standByAt is null && results.IsEmpty && resultSentAt is null && notices.TryDequeue(out var notice))
             {
-                client.SendNote(notice.IsFile ? notice.Text
+                client.SendNote(notice.IsFile || notice.IsBrief ? notice.Text
                     : notice.IsReminder ? ReminderNote(notice.Text)
                     : $"Litos on the PC just sent this for the driver: \"{notice.Text}\" Tell the driver now, briefly.");
                 lastActivity = _clock.GetTimestamp();
-                _log(notice.IsFile ? "Your file handed to the model." : notice.IsReminder ? "The reminder handed to the model." : "Litos's message handed to the model.");
+                _log(notice.IsBrief ? "The briefing handed to the model." : notice.IsFile ? "Your file handed to the model." : notice.IsReminder ? "The reminder handed to the model." : "Litos's message handed to the model.");
             }
 
             // "Stand by": the goodbye plays out, then the session closes and the wake word is listened for again.
@@ -816,7 +895,16 @@ public sealed class RealtimeDrive
             {
                 var since = _clock.GetElapsedTime(asked);
                 if ((since >= StandByGrace && !responseActive && !audio.IsPlaying) || since >= StandByLimit)
-                    return StoodByReason + (Volatile.Read(ref pendingAsks) > 0 ? "; Litos's answer will be held for the next wake" : "");
+                    return endedBy is not null ? BackToListeningReason : StoodByReason + (Volatile.Read(ref pendingAsks) > 0 ? "; Litos's answer will be held for the next wake" : "");
+            }
+
+            // The model has said what it is about to play (or stayed silent): close, so it starts.
+            if (endAfterReplyAt is { } handed && !callerSpeaking)
+            {
+                var since = _clock.GetElapsedTime(handed);
+                if ((endReplied && !responseActive && !audio.IsPlaying && _clock.GetElapsedTime(lastActivity) >= EndReplySettle)
+                    || (!endReplied && since >= EndReplyWait) || since >= EndReplyLimit)
+                    return BackToListeningReason;
             }
 
             // An answer held from before: if the driver doesn't speak first, the model tells them straight away.
@@ -844,8 +932,9 @@ public sealed class RealtimeDrive
             var busy = callerSpeaking || responseActive || audio.IsPlaying || Volatile.Read(ref pendingAsks) > 0 || !results.IsEmpty || resultSentAt is not null || !notices.IsEmpty;
             if (busy) quietSince = null;
             else quietSince ??= _clock.GetTimestamp();
-            if (quietSince is { } q && _clock.GetElapsedTime(q) >= options.IdleTimeout)
-                return $"{options.IdleTimeout.TotalSeconds:0} s with nothing said";
+            var idle = ListeningQuiet?.Invoke() is { } limits ? (anythingSaid ? limits.Quiet : limits.NothingSaid) : options.IdleTimeout;
+            if (quietSince is { } q && _clock.GetElapsedTime(q) >= idle)
+                return $"{idle.TotalSeconds:0} s with nothing said";
             var age = _clock.GetElapsedTime(readyAt);
             if (age >= options.MaxSession && !busy) return $"the {options.MaxSession.TotalMinutes:0}-minute session limit";
             if (age >= options.MaxSession + TimeSpan.FromSeconds(90)) return "the session limit, mid-reply";
@@ -881,6 +970,33 @@ public sealed class RealtimeDrive
     }
 
     const string StoodByReason = "you asked it to stand by";
+    const string BackToListeningReason = "back to what you were listening to";
+
+    /// <summary>After a reply that ends the conversation: quiet before closing, the wait for a reply to begin, and the most it may take.</summary>
+    internal static readonly TimeSpan EndReplySettle = TimeSpan.FromMilliseconds(400), EndReplyWait = TimeSpan.FromSeconds(6), EndReplyLimit = TimeSpan.FromSeconds(30);
+
+    /// <summary>One <see cref="LocalTool.RunLive"/> call, off the event loop.</summary>
+    async Task RunLocalAsync(RealtimeEvent.FunctionCall call, Func<string, CancellationToken, Task<LocalToolResult>> run, Action<LocalToolResult> deliver, Action finished, CancellationToken ct)
+    {
+        try
+        {
+            var result = await Task.Run(() => run(call.Arguments, ct), ct);
+            _log($"{call.Name}: {(result.Output.Length <= 300 ? result.Output : result.Output[..300] + "…")}");
+            deliver(result);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex)
+        {
+            _log($"{call.Name} failed: {ex.GetType().Name}: {ex.Message}");
+            deliver(new LocalToolResult("That didn't work just now. Tell the driver."));
+        }
+        finally
+        {
+            finished();
+        }
+    }
 
     /// <summary>After stand_by, the least wait before closing, so a goodbye that is about to start isn't cut.</summary>
     internal static readonly TimeSpan StandByGrace = TimeSpan.FromMilliseconds(600);

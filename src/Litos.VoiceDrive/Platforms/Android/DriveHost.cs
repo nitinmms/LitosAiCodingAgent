@@ -2,7 +2,9 @@ using Android.Content;
 using Android.OS;
 using Litos.VoiceDrive.Agent;
 using Litos.VoiceDrive.Agent.Backup;
+using Litos.VoiceDrive.Agent.Briefing;
 using Litos.VoiceDrive.Agent.Grill;
+using Litos.VoiceDrive.Agent.Listening;
 using Litos.VoiceDrive.Agent.Making;
 using Litos.VoiceDrive.Agent.Reading;
 using Litos.VoiceDrive.Agent.Tools;
@@ -56,6 +58,12 @@ public sealed class DriveHost
 
     /// <summary>Litos itself, in the app (docs/ReadMe_VoiceDrive_PhoneFirst.md §4.1): answers ask_litos, keeps memory, makes files.</summary>
     public PhoneLitos Litos { get; private set; } = null!;
+
+    /// <summary>Podcasts and made shows (docs/voice-drive-listening.md): plays while the drive stands by, pauses while it talks.</summary>
+    public ListeningController Listening { get; private set; } = null!;
+
+    /// <summary>Makes shows, for Litos and the Listen screen.</summary>
+    public MakeShowTool MakeShow { get; private set; } = null!;
 
     /// <summary>Where Litos's own data lives: memory, history, sessions and the files it made.</summary>
     public static string LitosFolder => Path.Combine(FileSystem.AppDataDirectory, "litos");
@@ -124,9 +132,13 @@ public sealed class DriveHost
         Shared.Finished += OnShareFinished;
         Pairing = await PairingStore.LoadAsync();
         Shared.Load();
+        Listening = NewListening();
+        Listening.Changed += () => Changed?.Invoke();
+        MakeShow = new MakeShowTool(Listening.Shows, OnShowReady, OnShowFailed);
         PhoneReminders.Arm(_ctx); // in case an alarm was lost (the app force-stopped)
         _ = Task.Run(() => Litos.CatchUpMemoryAsync(null)); // passes that were due when the app last stopped
         _ = Task.Run(() => Litos.Journal.EmbedMissingAsync()); // journal entries saved with no signal or no key: searchable by meaning once there is
+        _ = Task.Run(() => Litos.PrepareBriefingIfStaleAsync()); // the next briefing's open threads and dates, if not made in the last 12 hours
         Loaded = true;
         Log.Write($"--- app started. Android {Build.VERSION.Release}, {Build.Manufacturer} {Build.Model}. Paired: {Pairing is not null}.");
         Changed?.Invoke();
@@ -203,7 +215,7 @@ public sealed class DriveHost
             await _replies.WaitAsync(stop.Token); // a file being shared may be mid-read (2 s at most)
             reading = true;
             _detector ??= await LoadDetectorAsync();
-            io = new AndroidVoiceIo(_ctx, _detector, _car, () => Settings, Log.Write);
+            io = new AndroidVoiceIo(_ctx, _detector, () => Settings, Listening, Log.Write);
             // The conversation is recorded whether paired or not: waking again carries on from it, and once paired it goes
             // to Litos. For models that don't transcribe the driver, the driver's turns are transcribed beside it.
             var ledger = new JourneyLedger(Guid.NewGuid().ToString("N"));
@@ -231,11 +243,15 @@ public sealed class DriveHost
                 OwnTranscriptionOnly = Settings.LiveTranscriber != LiveTranscribers.Auto,
                 // What Litos on the PC remembers, and the open items on the phone's lists.
                 DriverProfile = () => string.Join("\n", new[] { mine ?? profile, lists.OpenSummary(), grillStart }.Where(p => !string.IsNullOrWhiteSpace(p))),
-                LocalTools = () => grill is null ? [.. PhoneTaskTools.Create(lists), journal.Tool()] : [.. PhoneTaskTools.Create(lists), journal.Tool(), grill.Tool()],
+                LocalTools = () => grill is null ? [.. PhoneTaskTools.Create(lists), journal.Tool(), new ListenTool(Listening).Tool()]
+                    : [.. PhoneTaskTools.Create(lists), journal.Tool(), grill.Tool(), new ListenTool(Listening).Tool()],
+                Listening = () => Listening.ConversationNote(),
+                ListeningQuiet = () => Listening.QuietLimits,
                 SharedFiles = Shared.ConversationNote,
             };
             live.Changed += () =>
             {
+                Listening.OnDriveState(live.State); // first: waking the voice must pause a podcast at once
                 // A conversation closed (standby): what was said is saved, and Litos goes through it for memories.
                 if (State == RealtimeState.Active && live.State == RealtimeState.Standby) _ = PassAsync(journey, ledger);
                 State = live.State;
@@ -260,6 +276,20 @@ public sealed class DriveHost
             while (_noticesForNextDrive.TryDequeue(out var notice)) live.Notify(notice);
             // Reminders for "next time I drive", and any that rang with no drive on and weren't answered.
             foreach (var reminder in PhoneReminders.ForDrive(_ctx)) live.Remind(reminder);
+            // The drive-start briefing (docs/voice-drive-briefing.md): put together here at once, offered after the reminders.
+            try
+            {
+                var settings = Settings;
+                if (Litos.StartBriefing(new BriefingSettings(settings.BriefingMode, settings.BriefingCity, BriefingSettings.TopicsFrom(settings.BriefingTopics), settings.BriefingMemoryTopics)) is { } briefing)
+                {
+                    live.Brief(briefing.Instructions);
+                    Log.Write($"Briefing ready ({briefing.Keys.Count} item{(briefing.Keys.Count == 1 ? "" : "s")}{(briefing.FirstOfDay ? ", first drive today" : ", what's new")}).");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write($"The briefing couldn't be put together: {ex.GetType().Name}: {ex.Message}");
+            }
             // Paired with the PC, now or later in the drive: the live model can hand requests to Litos (ask_litos, also its
             // fallback for facts), the conversation is saved there every minute, and files and notices come from it.
             void Attach(PhonePairing pairing)
@@ -279,11 +309,13 @@ public sealed class DriveHost
                 () =>
                 {
                     grillPausedForCall = grill?.PauseForCall() == true; // a grilling pauses by itself for a call (grill me §7)
+                    Listening.OnCall(true);
                     live.CallStarted();
                 },
                 () =>
                 {
                     live.CallEnded();
+                    Listening.OnCall(false);
                     if (grillPausedForCall) live.Notify("The grilling was paused for the phone call. Offer once to carry on with it (grill resume).");
                     else if (journal.SessionOpen) live.Notify("A journal session was under way before the phone call, not saved yet. Offer once to carry on with it.");
                     grillPausedForCall = false;
@@ -298,7 +330,7 @@ public sealed class DriveHost
             }
             finally
             {
-                _ = PassAsync(journey, ledger); // the drive's last conversation, for memory
+                _ = PassAsync(journey, ledger, driveEnded: true); // the drive's last conversation, for memory
             }
         }
         catch (Exception ex)
@@ -310,6 +342,8 @@ public sealed class DriveHost
         {
             _attachLitos = null;
             Files.Announce = null;
+            Listening.OnCall(false);
+            Listening.OnDriveState(RealtimeState.Stopped); // also when the drive failed before it began
             calls?.Stop();
             calls?.Dispose();
             buttons?.Stop();
@@ -328,6 +362,73 @@ public sealed class DriveHost
     }
 
     MakingContext _making = null!;
+
+    // ---------- podcasts and shows (docs/voice-drive-listening.md) ----------
+
+    static readonly HttpClient ListeningHttp = new() { Timeout = TimeSpan.FromMinutes(4), DefaultRequestHeaders = { { "User-Agent", "LitosVoiceDrive/1.0 (Android)" } } };
+
+    ListeningController NewListening()
+    {
+        var store = new ListeningStore(Path.Combine(LitosFolder, "listening"), Path.Combine(_ctx.NoBackupFilesDir!.AbsolutePath, "listening"));
+        string Talking() => Settings.LiveProvider; // with keys for both, the provider the driver talks through goes first
+        return new ListeningController(new ListeningParts
+        {
+            Store = store,
+            Player = new AndroidListeningPlayer(_ctx, Log.Write),
+            Directory = new PodcastDirectory(ListeningHttp, Path.Combine(LitosFolder, "listening", "podcasts"), Log.Write),
+            Shows = new ShowMaker(new ShowSources
+            {
+                Store = store,
+                Speech = new SpeechMaker(ListeningHttp, LitosKeyStore.Get, Talking, Log.Write),
+                Files = () => Shared.Files,
+                Ask = (instructions, content, ct) => Litos.AskPlainAsync(instructions, content, ct),
+                Search = () => Litos.WebSearch,
+                WorkLog = () => [.. Litos.Journal.Between(Litos.Journal.Today.AddDays(-7), Litos.Journal.Today)
+                    .Where(e => e.Kind == Agent.Journal.JournalKind.Work).Select(e => $"{e.Day:dddd d MMMM}: {e.Text}")],
+                Log = Log.Write,
+            }),
+            Recent = new RecentAudio(ListeningHttp, LitosKeyStore.Get, (provider, ct) => Litos.DefaultModelAsync(provider, ct), Talking, Log.Write),
+            Http = ListeningHttp,
+            Ask = (instructions, content, ct) => Litos.AskPlainAsync(instructions, content, ct),
+            Notice = LitosNotice,
+            Log = Log.Write,
+        });
+    }
+
+    /// <summary>A show can start: the driver is asked at once when nothing else is on, else the next time they talk to it.</summary>
+    void OnShowReady(ListeningItem show)
+    {
+        var ask = $"The show the driver asked for, \"{show.Title}\", is ready. Tell them in one short sentence and ask whether to play it now. If yes, call listen with action play_show.";
+        if (_live is { } live && !Listening.Wanted) live.Brief(ask);
+        else LitosNotice($"Your show \"{show.Title}\" is ready. Say if you'd like to hear it.");
+        Changed?.Invoke();
+    }
+
+    void OnShowFailed(string why)
+    {
+        ShowProblem = why;
+        Log.Write($"The show couldn't be made: {why}");
+        if (_live is not null) LitosNotice($"The show couldn't be made: {why}");
+        Changed?.Invoke();
+    }
+
+    /// <summary>Why the last show couldn't be made, for the Listen screen.</summary>
+    public string? ShowProblem { get; private set; }
+
+    /// <summary>Makes a show asked for on the Listen screen.</summary>
+    public void MakeAShow(ShowRequest request)
+    {
+        ShowProblem = null;
+        MakeShow.Start(request);
+        Changed?.Invoke();
+    }
+
+    /// <summary>Plays from the Listen screen; starts a drive if none is on, so the driver can break in.</summary>
+    public void PlayNow(ListeningItem item, double? at = null)
+    {
+        Listening.Play(item, at);
+        if (!Driving) StartDrive();
+    }
 
     PhoneLitos NewLitos() => new(new PhoneLitosOptions
     {
@@ -427,7 +528,7 @@ public sealed class DriveHost
     }
 
     /// <summary>The app's tools for Litos beyond its own: the shared files, and making files.</summary>
-    IReadOnlyList<global::Litos.Agent.Tools.ITool> LitosTools() => [new SharedFilesTool(() => Shared.Files), .. _making.Tools()];
+    IReadOnlyList<global::Litos.Agent.Tools.ITool> LitosTools() => [new SharedFilesTool(() => Shared.Files), MakeShow, .. _making.Tools()];
 
     /// <summary>A background job finished: the drive says it, or the next drive does.</summary>
     void LitosNotice(string text)
@@ -437,12 +538,16 @@ public sealed class DriveHost
     }
 
     /// <summary>Saves the conversation so far to Litos's history and runs its memory pass, in the background.</summary>
-    async Task PassAsync(string journey, JourneyLedger ledger)
+    async Task PassAsync(string journey, JourneyLedger ledger, bool driveEnded = false)
     {
         try
         {
             Litos.SaveLines(journey, ledger.Lines);
-            if (Litos.HasModel) await Litos.MemoryPassAsync(journey);
+            if (Litos.HasModel)
+            {
+                await Litos.MemoryPassAsync(journey);
+                if (driveEnded) await Litos.PrepareBriefingAsync(); // the drive's journal entries are in: ready for the next drive's briefing
+            }
         }
         catch (Exception ex)
         {
@@ -486,6 +591,7 @@ public sealed class DriveHost
     RealtimeOptions LiveOptions()
     {
         var options = Settings.ToRealtimeOptions();
+        if (Listening is { Wanted: true, Current.IsShow: true }) options = options with { GeminiVoice = ShowHosts.MayaGemini }; // Maya answers in her own voice
         return options with { UsdPerHour = LiveModelList.Load(options.Provider)?.Models.FirstOrDefault(m => m.Id == options.Model)?.Price?.PerHour };
     }
 

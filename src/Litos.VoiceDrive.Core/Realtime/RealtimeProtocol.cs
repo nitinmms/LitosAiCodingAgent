@@ -54,6 +54,9 @@ public sealed record RealtimeOptions
     /// <summary>A 32-character Fish voice id, or null for Fish's default voice.</summary>
     public string? Voice { get; init; }
 
+    /// <summary>A Gemini prebuilt voice ("Kore"), or null for the model's own; other providers ignore it.</summary>
+    public string? GeminiVoice { get; init; }
+
     /// <summary>Close the paid session after this long with nobody speaking and nothing playing (§5.5).</summary>
     public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(60);
 

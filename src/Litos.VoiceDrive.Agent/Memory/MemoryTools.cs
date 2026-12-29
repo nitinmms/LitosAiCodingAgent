@@ -13,6 +13,9 @@ public static class MemoryTools
     public static IReadOnlyList<ITool> All(MemoryStore store) =>
         [new StoreTool(store), new SearchTool(store), new ListTool(store), new UpdateTool(store), new DeleteTool(store)];
 
+    /// <summary>Only search and list: for turns that read memory but must not change it (preparing the briefing).</summary>
+    public static IReadOnlyList<ITool> ReadOnly(MemoryStore store) => [new SearchTool(store), new ListTool(store)];
+
     static string Line(MemoryItem m) =>
         $"[{m.Id}] {m.Content}" + (m.Tags.Count > 0 ? $" (tags: {string.Join(", ", m.Tags)})" : "")
         + $" — {m.Updated.ToLocalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture)}";
